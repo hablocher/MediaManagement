@@ -1,0 +1,67 @@
+[project]
+name = "media-management"
+version = "1.0.0"
+description = "Aplicação desktop unificada para download organizado de mídia do Telegram (com integração Calibre) e seleção/gestão inteligente de arquivos locais."
+authors = [{ name = "Marcelo Wagner de Souza Hablocher" }]
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11,<3.14"
+keywords = ["media", "telegram", "calibre", "pyqt6", "file-picker", "comics", "ebooks", "movies"]
+dependencies = [
+    "PyQt6>=6.6,<7.0",
+    "Telethon>=1.40,<2.0",
+    "pillow>=10.0.0,<13.0",
+    "rarfile>=4.0,<5.0",
+    "pymupdf>=1.23.0,<2.0",
+    "ffmpeg-python>=0.2.0,<1.0",
+    "requests>=2.31.0,<3.0",
+]
+
+[project.urls]
+Repository = "https://github.com/hablocher/MediaManagement"
+
+[project.scripts]
+media-management = "media_management.ui.main_window:main"
+media-cli = "media_management.cli:main"
+
+[tool.poetry]
+packages = [{ include = "media_management", from = "src" }]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.0.0"
+pytest-cov = "^6.0.0"
+pytest-mock = "^3.12.0"
+black = "^24.0.0"
+flake8 = "^7.0.0"
+mypy = "^1.8.0"
+isort = "^5.13.0"
+pyinstaller = ">=6.0,<7.0"
+
+[build-system]
+requires = ["poetry-core>=2.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "integration: marks tests that require external services or API keys",
+]
+addopts = "-v"
+
+[tool.black]
+line-length = 100
+target-version = ["py311", "py312", "py313"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+check_untyped_defs = true
+ignore_missing_imports = true
