@@ -102,9 +102,12 @@ class SuggestionTab(QWidget):
         self._current: Optional[GlobalSearchResult] = None
         self._worker: Optional[GlobalSearchWorker] = None
         self._context_worker: Optional[MessagePostsWorker] = None
+        self._pending_context_item: Optional[GlobalSearchResult] = None
         self._pending_queries: List[str] = []
         self._batch_added: int = 0
         self._cancelled: bool = False
+        self._incremental_mode: bool = False
+        self._incremental_range: Tuple[Optional[date], Optional[date]] = (None, None)
         self._next_query_timer: Optional[QTimer] = None
         self._pool_results: List[GlobalSearchResult] = []
         self._build_ui()
@@ -208,15 +211,36 @@ class SuggestionTab(QWidget):
         self.pool_stats_lbl.setObjectName("originBadge")
         layout.addWidget(self.pool_stats_lbl)
 
-        # Ações de busca e sorteio
-        btns = QHBoxLayout()
-        self.btn_fetch = QPushButton("Atualizar Pool (Busca Global Telegram)")
-        self.btn_fetch.setObjectName("primaryButton")
+        # Ações organizadas em dois grupos: Atualização do Pool | Descoberta & Ações
+        pool_btns = QHBoxLayout()
+        pool_btns.addWidget(QLabel("Atualização do Pool:"))
+        self.btn_fetch_incremental = QPushButton("Atualizar Incremental")
+        self.btn_fetch_incremental.setObjectName("primaryButton")
+        self.btn_fetch_incremental.setToolTip(
+            "Busca apenas posts criados desde a data mais recente já salva no pool "
+            "(para automaticamente ao atingir a data anterior)."
+        )
+        self.btn_fetch_incremental.clicked.connect(self._fetch_incremental_from_telegram)
+        self.btn_fetch = QPushButton("Atualizar Completo")
+        self.btn_fetch.setToolTip(
+            "Atualiza o pool usando os filtros atuais (categoria, quantidade e faixa de datas)."
+        )
         self.btn_fetch.clicked.connect(self._fetch_from_telegram)
         self.btn_stop = QPushButton("Parar")
         self.btn_stop.setObjectName("dangerButton")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self._stop_search)
+        self.btn_clear_pool = QPushButton("Limpar Pool")
+        self.btn_clear_pool.clicked.connect(self._clear_pool)
+        pool_btns.addWidget(self.btn_fetch_incremental)
+        pool_btns.addWidget(self.btn_fetch)
+        pool_btns.addWidget(self.btn_stop)
+        pool_btns.addWidget(self.btn_clear_pool)
+        pool_btns.addStretch()
+        layout.addLayout(pool_btns)
+
+        action_btns = QHBoxLayout()
+        action_btns.addWidget(QLabel("Descoberta:"))
         self.btn_pick = QPushButton("Sortear do Pool / Outro")
         self.btn_pick.clicked.connect(self.pick_random)
         self.btn_search_pool = QPushButton("Buscar no Pool")
@@ -225,16 +249,11 @@ class SuggestionTab(QWidget):
         self.btn_download.setObjectName("successButton")
         self.btn_download.setEnabled(False)
         self.btn_download.clicked.connect(self._on_download)
-        self.btn_clear_pool = QPushButton("Limpar Pool")
-        self.btn_clear_pool.clicked.connect(self._clear_pool)
-        btns.addWidget(self.btn_fetch)
-        btns.addWidget(self.btn_stop)
-        btns.addWidget(self.btn_pick)
-        btns.addWidget(self.btn_search_pool)
-        btns.addWidget(self.btn_download)
-        btns.addWidget(self.btn_clear_pool)
-        btns.addStretch()
-        layout.addLayout(btns)
+        action_btns.addWidget(self.btn_pick)
+        action_btns.addWidget(self.btn_search_pool)
+        action_btns.addWidget(self.btn_download)
+        action_btns.addStretch()
+        layout.addLayout(action_btns)
 
         # Card do item sorteado + prévia em bolhas estilo Telegram
         card = QFrame()
@@ -505,6 +524,7 @@ class SuggestionTab(QWidget):
     def _set_updating_state(self, updating: bool) -> None:
         """Garante exclusividade: enquanto atualiza o pool, só 'Parar' fica ativo."""
         self.btn_stop.setEnabled(updating)
+        self.btn_fetch_incremental.setEnabled(not updating)
         self.btn_fetch.setEnabled(not updating)
         self.btn_pick.setEnabled(not updating)
         self.btn_search_pool.setEnabled(not updating)
@@ -513,6 +533,42 @@ class SuggestionTab(QWidget):
             self.btn_download.setEnabled(False)
         else:
             self.btn_download.setEnabled(self._current is not None and self._current.channel_id != 0)
+
+    def _fetch_incremental_from_telegram(self) -> None:
+        """Atualiza apenas posts criados desde a data mais recente presente no pool."""
+        if self._worker is not None:
+            return
+        cfg: AppConfig = self._get_telegram_config()
+        if not cfg.api_id or not cfg.api_hash:
+            QMessageBox.warning(
+                self,
+                "Telegram",
+                "Configure api_id e api_hash (ou TELEGRAM_API_ID / TELEGRAM_API_HASH) antes de buscar.",
+            )
+            return
+        latest = self.pool_repo.get_latest_date()
+        if latest is None:
+            saved = str(self.db.finder.get_setting("suggestion_last_incremental_date", "") or "")
+            try:
+                latest = date.fromisoformat(saved[:10]) if saved else None
+            except ValueError:
+                latest = None
+        if latest is None:
+            qd = QDate.currentDate().addDays(-7)
+            latest = date(qd.year(), qd.month(), qd.day())
+        today_q = QDate.currentDate()
+        today = date(today_q.year(), today_q.month(), today_q.day())
+
+        self._incremental_mode = True
+        self._incremental_range = (latest, today)
+        self._cancelled = False
+        self._pending_queries = self._build_queries()
+        self._batch_added = 0
+        self._set_updating_state(True)
+        self.status_lbl.setText(
+            f"Atualização incremental: buscando posts desde {latest:%d/%m/%Y} até {today:%d/%m/%Y}..."
+        )
+        self._run_next_query()
 
     def _fetch_from_telegram(self) -> None:
         if self._worker is not None:
@@ -533,6 +589,8 @@ class SuggestionTab(QWidget):
                 "A data inicial ('De') não pode ser maior que a data final ('Até').",
             )
             return
+        self._incremental_mode = False
+        self._incremental_range = (None, None)
         self._cancelled = False
         self._pending_queries = self._build_queries()
         self._batch_added = 0
@@ -552,6 +610,13 @@ class SuggestionTab(QWidget):
             self._worker.request_cancel()
         else:
             self._set_updating_state(False)
+            if self._incremental_mode and self._incremental_range[1] is not None:
+                self.db.finder.set_setting(
+                    "suggestion_last_incremental_date",
+                    self._incremental_range[1].isoformat(),
+                )
+            self._incremental_mode = False
+            self._incremental_range = (None, None)
             self._update_pool_stats()
             self.status_lbl.setText(
                 f"Busca interrompida pelo usuário. {self._batch_added} item(ns) salvo(s) no pool."
@@ -560,6 +625,13 @@ class SuggestionTab(QWidget):
     def _run_next_query(self) -> None:
         if self._cancelled or not self._pending_queries:
             self._set_updating_state(False)
+            if self._incremental_mode and self._incremental_range[1] is not None:
+                self.db.finder.set_setting(
+                    "suggestion_last_incremental_date",
+                    self._incremental_range[1].isoformat(),
+                )
+            self._incremental_mode = False
+            self._incremental_range = (None, None)
             self._update_pool_stats()
             if self._cancelled:
                 self.status_lbl.setText(
@@ -579,11 +651,16 @@ class SuggestionTab(QWidget):
             f"Buscando '{query}' via API oficial (messages.searchGlobal)... "
             f"({remaining} termo(s) restante(s))"
         )
-        start_dt, end_dt = self._selected_date_range()
+        if self._incremental_mode:
+            start_dt, end_dt = self._incremental_range
+            limit = 0  # sem limite; para automaticamente ao atingir data < start_dt
+        else:
+            start_dt, end_dt = self._selected_date_range()
+            limit = self._selected_limit()
         worker = GlobalSearchWorker(
             config=cfg,
             query=query,
-            limit_per_channel=self._selected_limit(),
+            limit_per_channel=limit,
             start_date=start_dt,
             end_date=end_dt,
             parent=self,
@@ -611,6 +688,13 @@ class SuggestionTab(QWidget):
             self._worker = None
         if self._cancelled:
             self._set_updating_state(False)
+            if self._incremental_mode and self._incremental_range[1] is not None:
+                self.db.finder.set_setting(
+                    "suggestion_last_incremental_date",
+                    self._incremental_range[1].isoformat(),
+                )
+            self._incremental_mode = False
+            self._incremental_range = (None, None)
             self._update_pool_stats()
             self.status_lbl.setText(
                 f"Busca interrompida pelo usuário. {self._batch_added} item(ns) salvo(s) no pool."
@@ -624,6 +708,13 @@ class SuggestionTab(QWidget):
             timer.start(1500)
         else:
             self._set_updating_state(False)
+            if self._incremental_mode and self._incremental_range[1] is not None:
+                self.db.finder.set_setting(
+                    "suggestion_last_incremental_date",
+                    self._incremental_range[1].isoformat(),
+                )
+            self._incremental_mode = False
+            self._incremental_range = (None, None)
             self._update_pool_stats()
             if self._batch_added > 0:
                 self.status_lbl.setText(
@@ -679,8 +770,14 @@ class SuggestionTab(QWidget):
                 self.posts_scroll.setVisible(False)
             return
         if self._context_worker is not None:
+            self._pending_context_item = self._current
             self._context_worker.request_cancel()
-            self._context_worker = None
+            mid = self._current.message_id
+            self._render_loading_bubble(
+                f"Aguardando consulta anterior finalizar para carregar post #{mid}..."
+            )
+            return
+        self._pending_context_item = None
         mid = self._current.message_id
         self._render_loading_bubble(
             f"Carregando post #{mid} e anteriores (#{max(1, mid - 2)}, #{max(1, mid - 1)}) do Telegram..."
@@ -734,6 +831,14 @@ class SuggestionTab(QWidget):
         if self._context_worker is worker:
             self._context_worker = None
         worker.deleteLater()
+        if self._pending_context_item is not None and self._worker is None:
+            nxt = self._pending_context_item
+            self._pending_context_item = None
+            if self._current is not None and (
+                self._current.channel_id == nxt.channel_id
+                and self._current.message_id == nxt.message_id
+            ):
+                self._fetch_context()
 
     def search_pool(self, limit: int = 200) -> List[GlobalSearchResult]:
         """Busca localmente no ``suggestion_pool`` (FTS5) aplicando os filtros atuais."""

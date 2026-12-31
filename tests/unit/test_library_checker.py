@@ -40,17 +40,32 @@ def test_check_comic_in_yac_library_ydb(tmp_path: Path) -> None:
     assert check_comic_in_yac("Outro Quadrinho.cbr", str(lib)) is None
 
 
-def test_check_item_owned_uses_default_libraries(tmp_path: Path) -> None:
-    cal_lib = tmp_path / "cal"
-    cal_lib.mkdir()
-    con = sqlite3.connect(cal_lib / "metadata.db")
-    con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)")
-    con.execute("INSERT INTO books (id, title) VALUES (1, 'Duna')")
-    con.commit()
-    con.close()
+def test_check_item_owned_checks_all_configured_libraries(tmp_path: Path) -> None:
+    cal_default = tmp_path / "cal_default"
+    cal_second = tmp_path / "cal_second"
+    cal_default.mkdir()
+    cal_second.mkdir()
+
+    for lib, title in ((cal_default, "Duna"), (cal_second, "Fundação")):
+        con = sqlite3.connect(lib / "metadata.db")
+        con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)")
+        con.execute("INSERT INTO books (id, title) VALUES (1, ?)", (title,))
+        con.commit()
+        con.close()
 
     with UnifiedDatabase(tmp_path / "u.db") as db:
-        db.finder.set_setting("calibre_library_path", str(cal_lib))
-        msg = check_item_owned(db, "Duna - Frank Herbert.epub")
-        assert msg is not None and "Calibre" in msg and "Duna" in msg
+        db.finder.set_setting("calibre_library_path", str(cal_default))
+        db.finder.set_setting(
+            "calibre_libraries",
+            [
+                {"name": "Principal", "path": str(cal_default)},
+                {"name": "Ficção", "path": str(cal_second)},
+            ],
+        )
+        msg_def = check_item_owned(db, "Duna - Frank Herbert.epub")
+        assert msg_def is not None and "Principal" in msg_def and "Duna" in msg_def
+
+        msg_sec = check_item_owned(db, "Fundação - Isaac Asimov.epub")
+        assert msg_sec is not None and "Ficção" in msg_sec and "Fundação" in msg_sec
+
         assert check_item_owned(db, "Desconhecido.epub") is None

@@ -60,6 +60,19 @@ def check_book_in_calibre(filename: str, library_path: str) -> Optional[str]:
     return None
 
 
+def _resolve_yac_db(library_path: str) -> Optional[Path]:
+    """Localiza ``library.ydb`` tanto na raiz da biblioteca quanto dentro de ``.yacreaderlibrary``."""
+    base = Path(library_path)
+    candidates = [
+        base / ".yacreaderlibrary" / "library.ydb",
+        base / "library.ydb",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def check_comic_in_yac(
     filename: str,
     library_path: str,
@@ -72,8 +85,8 @@ def check_comic_in_yac(
     if len(norm_target) < 3:
         return None
 
-    ydb = Path(library_path) / ".yacreaderlibrary" / "library.ydb"
-    if ydb.is_file():
+    ydb = _resolve_yac_db(library_path)
+    if ydb is not None:
         uri = ydb.resolve().as_uri() + "?mode=ro"
         con = sqlite3.connect(uri, uri=True, timeout=5)
         try:
@@ -143,25 +156,59 @@ def check_movie_in_library(
     return _check_in_local_index(db, filename, library_path)
 
 
+def _configured_libraries(
+    db: UnifiedDatabase, list_key: str, default_key: str
+) -> list[tuple[str, str]]:
+    """Retorna todas as bibliotecas ``(nome, caminho)`` configuradas (incluindo a padrão)."""
+    seen: set[str] = set()
+    result: list[tuple[str, str]] = []
+
+    raw_list = db.finder.get_setting(list_key, [])
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if not isinstance(item, dict) or not item.get("path"):
+                continue
+            path_str = str(item["path"]).strip()
+            norm = path_str.replace("\\", "/").rstrip("/").lower()
+            if path_str and norm not in seen:
+                seen.add(norm)
+                name = str(item.get("name") or Path(path_str).name)
+                result.append((name, path_str))
+
+    default_path = str(db.finder.get_setting(default_key, "") or "").strip()
+    if default_path:
+        norm_def = default_path.replace("\\", "/").rstrip("/").lower()
+        if norm_def not in seen:
+            result.append((Path(default_path).name or default_path, default_path))
+
+    return result
+
+
 def check_item_owned(
     db: UnifiedDatabase,
     filename: str,
     category: Optional[str] = None,
 ) -> Optional[str]:
-    """Retorna mensagem amigável se o item já existir na biblioteca padrão correspondente."""
+    """Retorna mensagem amigável se o item já existir em qualquer biblioteca configurada."""
     cat = category or detect_media_type(Path(filename))
     if cat == "book":
-        lib = str(db.finder.get_setting("calibre_library_path", "") or "").strip()
-        match = check_book_in_calibre(filename, lib)
-        return f"✅ Já existe na biblioteca Calibre padrão: {match}" if match else None
+        for name, lib_path in _configured_libraries(db, "calibre_libraries", "calibre_library_path"):
+            match = check_book_in_calibre(filename, lib_path)
+            if match:
+                return f"✅ Já existe na biblioteca Calibre '{name}': {match}"
+        return None
     if cat == "comic":
-        lib = str(db.finder.get_setting("yac_library_path", "") or "").strip()
-        match = check_comic_in_yac(filename, lib, db=db)
-        return f"✅ Já existe na biblioteca YAC padrão: {match}" if match else None
+        for name, lib_path in _configured_libraries(db, "yac_libraries", "yac_library_path"):
+            match = check_comic_in_yac(filename, lib_path, db=db)
+            if match:
+                return f"✅ Já existe na biblioteca YAC '{name}': {match}"
+        return None
     if cat == "movie":
-        lib = str(db.finder.get_setting("movie_library_path", "") or "").strip()
-        match = check_movie_in_library(filename, lib, db=db)
-        return f"✅ Já existe na biblioteca de Filmes padrão: {match}" if match else None
+        for name, lib_path in _configured_libraries(db, "movie_libraries", "movie_library_path"):
+            match = check_movie_in_library(filename, lib_path, db=db)
+            if match:
+                return f"✅ Já existe na biblioteca de Filmes '{name}': {match}"
+        return None
     return None
 
 

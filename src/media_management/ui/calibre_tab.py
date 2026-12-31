@@ -94,7 +94,10 @@ class _LibraryListGroup(QGroupBox):
             is_def = bool(self._default_path and path.lower() == self._default_path.lower())
             suffix = ""
             if self.marker_relpath:
-                ok = (Path(path) / self.marker_relpath).is_file()
+                marker_name = Path(self.marker_relpath).name
+                ok = (Path(path) / self.marker_relpath).is_file() or (
+                    Path(path) / marker_name
+                ).is_file()
                 suffix = f" ({self.marker_label} ok)" if ok else f" ({self.marker_label} ausente)"
             else:
                 suffix = " (ok)" if Path(path).is_dir() else " (pasta ausente)"

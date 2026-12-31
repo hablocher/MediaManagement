@@ -105,6 +105,19 @@ class SuggestionPoolRepository:
         counts["total"] = sum(counts.values())
         return counts
 
+    def get_latest_date(self) -> Optional[date]:
+        """Retorna a data mais recente (``YYYY-MM-DD``) presente no pool local."""
+        with self._connect_ro() as con:
+            row = con.execute(
+                "SELECT MAX(substr(date_iso, 1, 10)) FROM suggestion_pool WHERE date_iso != ''"
+            ).fetchone()
+        if not row or not row[0]:
+            return None
+        try:
+            return date.fromisoformat(str(row[0])[:10])
+        except ValueError:
+            return None
+
     def add_results(
         self,
         results: Sequence[GlobalSearchResult],

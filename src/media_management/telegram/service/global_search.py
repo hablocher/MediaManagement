@@ -293,7 +293,15 @@ class GlobalSearchMixin:
         _log.info("fetch_message_posts: channel_id=%s ids=%s", channel_id, ids)
         client = self._create_client()
         try:
-            await asyncio.wait_for(client.start(), timeout=20.0)
+            for attempt in range(3):
+                try:
+                    await asyncio.wait_for(client.start(), timeout=20.0)
+                    break
+                except Exception as exc:
+                    if "locked" in str(exc).lower() and attempt < 2:
+                        await asyncio.sleep(0.5 * (attempt + 1))
+                        continue
+                    raise
             try:
                 entity = await asyncio.wait_for(
                     client.get_entity(int(channel_id)), timeout=15.0

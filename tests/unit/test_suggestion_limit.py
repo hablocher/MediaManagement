@@ -297,6 +297,50 @@ def test_suggestion_tab_search_pool_filters_and_selects_row(tmp_path: Path) -> N
         assert tab.btn_download.isEnabled() is True
 
 
+def test_suggestion_tab_incremental_update_uses_latest_pool_date(tmp_path: Path) -> None:
+    _app = _ensure_qapp()
+    assert _app is not None
+    cfg = AppConfig(api_id=123, api_hash="abc")
+    captured: dict = {}
+
+    class _FakeWorker:
+        def __init__(self, config, query, limit_per_channel, parent=None, start_date=None, end_date=None):
+            captured["limit"] = limit_per_channel
+            captured["start_date"] = start_date
+            captured["end_date"] = end_date
+            self.log_emitted = SimpleNamespace(connect=lambda _cb: None)
+            self.finished_results = SimpleNamespace(connect=lambda _cb: None)
+            self.error_occurred = SimpleNamespace(connect=lambda _cb: None)
+            self.finished = SimpleNamespace(connect=lambda _cb: None)
+
+        def start(self):
+            captured["started"] = True
+
+    with UnifiedDatabase(tmp_path / "u.db") as db:
+        tab = SuggestionTab(db=db, get_telegram_config=lambda: cfg)
+        with db.finder.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO suggestion_pool (
+                    channel_id, channel_name, message_id, filename, ext,
+                    file_size, date_local, date_iso, category, fetched_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (1, "C", 10, "Ultimo.cbr", ".cbr", 10, "20/12/2026", "2026-12-20T12:00:00", "comic", "2026-12-21"),
+            )
+
+        assert tab.pool_repo.get_latest_date() == date(2026, 12, 20)
+        with patch("media_management.ui.suggestion_tab.GlobalSearchWorker", _FakeWorker):
+            tab._fetch_incremental_from_telegram()
+
+        assert captured["limit"] == 0
+        assert captured["start_date"] == date(2026, 12, 20)
+        assert tab.btn_stop.isEnabled() is True
+        assert tab.btn_fetch_incremental.isEnabled() is False
+        assert tab.btn_fetch.isEnabled() is False
+
+
 def test_global_search_zero_limit_passes_none_to_telethon() -> None:
     captured_limit = {"unset": True}
 
