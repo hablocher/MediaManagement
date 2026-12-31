@@ -1,86 +1,95 @@
 # Arquitetura Técnica — MediaManagement
 
-Este documento descreve a arquitetura interna do `MediaManagement`, sua organização de pacotes, persistência unificada, concorrência na interface PyQt6 e empacotamento.
+Este documento descreve a arquitetura interna do `MediaManagement`, sua organização de pacotes, persistência SQLite em modo WAL, sistema de plugins e interface PyQt6.
 
 ## Visão Geral
 
-O `MediaManagement` unifica dois sistemas independentes em um único processo desktop PyQt6 com banco SQLite compartilhado em modo WAL:
+O `MediaManagement` é um aplicativo desktop PyQt6 organizado por responsabilidade, com um único banco SQLite (`media_management.db`) em modo WAL:
 
 ```text
-MediaManagementWindow (QMainWindow)
-├── Telegram & Calibre (telegram_tabs/main_window.py)
-│   └── TelegramConfigRepository -> UnifiedDatabase (media_management.db)
-├── Media Finder (finder_tabs/picker_tab.py + dialogs.py)
-│   └── FinderConfigManager + LibraryService -> UnifiedDatabase (media_management.db)
-└── Biblioteca (finder_tabs/library_tab.py)
-    └── LibraryService (FTS5, favoritos, estatísticas) -> UnifiedDatabase (media_management.db)
+MediaManagementWindow (QMainWindow — barra lateral + QStackedWidget)
+├── Media Finder        (ui/finder_tabs/picker_tab.py + panels.py + history_panel.py)
+├── Sugestão Telegram   (ui/suggestion_tab.py)
+├── Telegram            (ui/telegram_tabs/main_window.py — Qt.WindowType.Widget)
+├── Calibre             (ui/calibre_tab.py)
+└── Plugins             (ui/plugins_tab.py)
 ```
 
 ## Camada Central (`src/media_management/`)
 
 | Arquivo | Responsabilidade |
 | :--- | :--- |
-| `paths.py` | Resolve caminhos tanto em modo desenvolvimento (`Path.cwd()`) quanto empacotado com PyInstaller (`sys.executable` / `sys._MEIPASS`). |
-| `config.py` | Fábricas `create_telegram_config_repo()` e `create_finder_config_manager()`, garantindo que ambos os módulos apontem para o `media_management.db` unificado. |
-| `database.py` | Define `UnifiedDatabase` (SQLite em modo WAL) e `migrate_legacy_dbs()` para migrar bancos legados em modo somente leitura (`mode=ro`). |
-| `cli.py` | Entry point `media-cli` com subcomandos `gui`, `migrate` e `pick`. |
+| `paths.py` | Resolve caminhos em desenvolvimento (`Path.cwd()`) e empacotado com PyInstaller (`sys.executable` / `sys._MEIPASS`). |
+| `config.py` | Fábricas `create_telegram_config_repo()` e `create_finder_config_manager()` apontando para o `media_management.db`. |
+| `database.py` | Define `UnifiedDatabase` (SQLite em modo WAL), aplicando automaticamente as migrações de schema. |
+| `migrations.py` | Migrações versionadas (`v1`–`v3`): `calibre_libraries`, `media_type`/`ext`, `settings.namespace`, `media_items` e `media_items_fts`. |
+| `security.py` | Proteções contra Zip Slip, validação de caminhos e limites de tamanho em extração e download. |
+| `cli.py` | Entry point `media-cli` com subcomandos `gui` e `pick`. |
 
-## Persistência Unificada (`media_management.db`)
+## Persistência (`media_management.db`)
 
-Todos os dados do Telegram e do Media Finder ficam em um único arquivo SQLite configurado em modo WAL (`PRAGMA journal_mode=WAL`).
+Todos os dados e configurações não secretas são armazenados em um único arquivo SQLite (`PRAGMA journal_mode=WAL`).
 
-### Tabelas do Media Finder
-- `settings` — configurações persistidas (espelhadas/importadas de `config.json`).
-- `file_history` — histórico de arquivos selecionados.
-- `read_files` — arquivos marcados como lidos por pasta (sincronizado com `read_files_tracker.json`).
-- `cached_folders`, `cached_files` e índice virtual `cached_files_fts` (FTS5) — índice local para busca instantânea.
-- `favorites` — arquivos favoritados com rótulo.
-- `tags`, `file_tags` — tags por arquivo.
-- `filter_presets` — presets de filtros salvos.
-- `access_stats` — registro de aberturas para estatísticas de consumo.
-- `tmdb_cache` — cache de metadados de filmes/séries TMDb.
+### Tabelas Principais
+- `schema_migrations` — controle de versão do schema.
+- `settings` — configurações gerais do aplicativo, agendador, busca, temas e preferências do Finder (com `namespace`).
+- `calibre_libraries` — bibliotecas Calibre cadastradas (nome, caminho e biblioteca padrão).
+- `media_items` / `media_items_fts` — catálogo unificado com busca instantânea FTS5.
+- `file_history`, `read_files`, `favorites`, `tags`, `file_tags`, `filter_presets`, `access_stats`, `tmdb_cache` — estado, histórico categorizado e métricas do Media Finder.
+- `channels`, `app_state`, `imported_files`, `ignored_files`, `period_scans`, `period_scan_items`, `search_history`, `suggestion_pool` — estado, canais, histórico e pool de sugestões do Telegram.
+- `plugin_configs`, `plugin_actions_log` — configuração JSON, prioridade, habilitação e auditoria/desfazer dos plugins pós-download.
 
-### Tabelas do Telegram & Calibre
-- `channels` — canais configurados e estado de monitoramento.
-- `app_state` — estado global do agendador/aplicação.
-- `imported_files` — arquivos já baixados/importados.
-- `legacy_duplicates` — registros de duplicatas legadas.
-- `ignored_files` — arquivos ignorados.
-- `period_scans` e `period_scan_items` — resultados das varreduras por período.
-- `search_history` — histórico de buscas globais.
+## Módulos de Domínio
 
-## Módulo Media Finder (`src/media_management/finder/`)
+### `calibre/`
+- `service.py` — wrapper para `calibredb` e `ebook-meta`.
+- `picker.py` — sorteio aleatório somente leitura no `metadata.db` do Calibre com priorização de `cover.jpg`.
 
-| Módulo | Função |
-| :--- | :--- |
-| `file_picker.py` | Coleta de arquivos com filtros (prefixos, palavras-chave AND/OR, extensões e pastas ignoradas), suporte recursivo a ZIP/RAR e `open_folder()`. |
-| `sequential_selector.py` | Detecção de coleções e numeração (decimal, volume, capítulo, romano) via `select_file_with_sequence_logic()`, retornando `(result_dict, info_dict)`. |
-| `library_service.py` | Camada de aplicação sobre o banco do Finder: favoritos, tags, presets, busca FTS5, estatísticas e progresso por coleção. |
-| `archive_extractor.py` | Extração de primeira imagem/capa via magic bytes (`ZIP`/`CBZ`, `RAR`/`CBR`, `PDF`, vídeos via `ffmpeg` e capas via `MoviePosterFetcher`). |
-| `movie_poster.py` | Busca de capas na API TMDb usando `tmdb_api_key` ou `TMDB_API_KEY`. |
-| `thumbnail_generator.py` | Geração de miniaturas e imagens padrão. |
-| `cache_manager.py` | Cache de listagem de pastas em `.file_cache/`. |
-| `file_loader.py` | Detecção de placeholders de nuvem (OneDrive / Google Drive). |
-| `security.py` | Proteções contra Zip Slip, limites de tamanho em extração e download de capas. |
+### `finder/`
+- `file_picker.py` — varredura recursiva rápida com `os.scandir()`, filtros (prefixos, palavras-chave AND/OR, extensões e pastas ignoradas) e suporte a arquivos compactados.
+- `sequential_selector.py` — detecção de coleções e numeração (inteiro, decimal, volume, capítulo, romano).
+- `missing_issues.py` — análise de séries locais para detecção de edições faltantes e geração inteligente de consultas.
+- `library_service.py` — favoritos, tags, presets, busca FTS5, estatísticas e progresso por coleção.
+- `archive_extractor.py` — extração assíncrona de capa/miniatura (`ZIP`/`CBZ`, `RAR`/`CBR`, `PDF` via `pymupdf`, vídeos via `ffmpeg`, capas de ebooks `cover.jpg` e `MoviePosterFetcher`).
+- `movie_poster.py` — consulta opcional à API TMDb via `TMDB_API_KEY`.
+- `config_manager.py` — leitura e gravação de configurações exclusivamente via `UnifiedDatabase`.
+
+### `telegram/`
+- `config.py` — repositório `TelegramConfigRepository` (credenciais mínimas em `config.ini`/env + preferências no SQLite).
+- `database.py` — operações de canais, histórico e varreduras no `UnifiedDatabase`.
+- `concurrency.py` — controle de concorrência com redução automática para `1` em `FloodWaitError`.
+- `file_utils.py` — verificação de espaço em disco e utilitários de arquivo.
+- `telegram_service.py` — fachada compatível sobre os submódulos em `telegram/service/`:
+  - `models.py` — dataclasses e tipos de resultado.
+  - `client.py` — gerenciamento de conexão única `TelegramClient`.
+  - `scanner.py` — download incremental e varredura por período.
+  - `global_search.py` — busca global oficial (`messages.searchGlobal`) com filtro booleano local (`AND` / `OR`) em nome + legenda.
+  - `downloader.py` — fila de downloads, *jitter* e tratamento conservador de `FloodWaitError`.
+
+### `plugins/`
+- `base.py` — contratos `PostDownloadPlugin`, `PluginContext` e `PluginResult`.
+- `manager.py` — registro, persistência, execução ordenada por prioridade com **encadeamento** (quando um plugin retorna `action="moved"`, o próximo recebe o novo caminho), registro em `plugin_actions_log` e `undo_move()`.
+- `builtin/`:
+  - `calibre_importer.py` (`p=10`) — importação de ebooks para o Calibre.
+  - `smart_organizer.py` (`p=20`) — organização em 3 camadas (séries existentes, heurística e IA opcional).
+  - `comic_renamer.py` (`p=30`) — padronização `[L_]<Série> #<NNN> (<Ano>).<ext>` sem sobrescrever duplicatas.
+
+### `integrations/`
+- `pipeline.py` — indexação automática de novos arquivos no índice FTS5 do Finder.
 
 ## Interface PyQt6 (`src/media_management/ui/`)
 
-### `finder_tabs/`
-- **`picker_tab.py`:**
-  - Executa seleção de arquivo em `_PickWorker` (`QThread`) para não bloquear a interface.
-  - Executa geração de prévia em `_PreviewWorker` (`QThread`) usando `ArchiveExtractor` (com fallback seguro para nome do arquivo).
-  - Usa `QMovie` em `assets/spinning.gif` durante buscas e `assets/roulette.png` em repouso.
-  - Mantém histórico numerado com `QToolButton` + `QMenu` para ações por item.
-  - Respeita `open_file`, `open_folder`, `history_limit`, `keywords_match_all`, `use_sequence`, `process_zip`, `use_cache` e `enable_cloud_hydration`.
-- **`dialogs.py`:** diálogos modulares PyQt6 (`AdvancedSettingsDialog`, `FavoritesDialog`, `InstantSearchDialog`, `PresetsDialog`, `ProgressDialog`, `StatsDialog`).
-- **`library_tab.py`:** busca instantânea FTS5, favoritos e estatísticas com ações diretas (`Abrir`, `Abrir pasta`, `Favoritar`, `Remover`).
-
-### `telegram_tabs/`
-- Janela principal embarcada como aba (`MainWindow`), com abas para canais, downloads, varredura por período, busca global, histórico e configurações.
-- Utiliza `styles.py` (`APP_STYLESHEET`) para o tema escuro global, alternável via botão **Tema** no Media Finder.
+- `main_window.py` — shell principal com barra lateral (`Media Finder`, `Sugestão Telegram`, `Telegram`, `Calibre`, `Plugins`), seletor de tema e botão `Sair (Esc)`.
+- `theme.py` — sistema QSS unificado com múltiplos temas (escuro, claro, pastéis e intermediários).
+- `unified_settings_dialog.py` — diálogo unificado de configurações.
+- `finder_tabs/` — `picker_tab.py`, `panels.py`, `history_panel.py`, `workers.py` e `helpers.py`.
+- `telegram_tabs/` — `main_window.py`, `download_tab.py`, `scan_tab.py`, `search_tab.py`, `history_tab.py`, `channels_tab.py`, `settings_tab.py`, `workers.py`, `styles.py`, `table_utils.py` e `single_instance.py`.
+- `suggestion_tab.py` — sorteio e atualização do pool local de sugestões via busca global oficial.
+- `calibre_tab.py` — CRUD de bibliotecas Calibre e configuração de executáveis CLI.
+- `plugins_tab.py` — abas `Plugins Instalados` (com execução manual em arquivo/pasta), `Triagem Manual`, `Histórico & Desfazer` e `Edições Faltantes`.
 
 ## Empacotamento (PyInstaller)
 
 - `build_exe.cmd` executa `poetry run pyinstaller --noconfirm --clean MediaManagement.spec`.
-- Os assets em `assets/` são resolvidos via `get_assets_dir()` (`sys._MEIPASS` no executável).
-- Dados mutáveis (`config.ini`, `config.json`, `media_management.db`, `session_name.session`, `.file_cache/`) são resolvidos em relação à pasta do executável (`get_app_dir()`).
+- Assets em `assets/` são resolvidos via `get_assets_dir()` (`sys._MEIPASS` no executável).
+- Dados mutáveis (`config.ini`, `media_management.db`, `*.session`) são resolvidos em relação à pasta do executável (`get_app_dir()`).

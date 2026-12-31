@@ -38,9 +38,10 @@ jobs:
 
       - name: Gerar site de documentação
         run: |
-          mkdir -p site/api site/docs
+          mkdir -p site/api site/docs/screenshots
           cp README.md site/docs/README.md
           cp docs/*.md site/docs/
+          cp docs/screenshots/*.png site/docs/screenshots/ || true
           poetry run python -m pdoc --output-dir site/api media_management || true
           cat > site/index.html << 'EOF'
           <!doctype html>
@@ -52,7 +53,6 @@ jobs:
               <li><a href="api/media_management.html">Referência da API (pdoc)</a></li>
               <li><a href="docs/README.md">README</a></li>
               <li><a href="docs/ARQUITETURA.md">Arquitetura</a></li>
-              <li><a href="docs/MIGRACAO.md">Guia de Migração</a></li>
             </ul>
           </body>
           </html>

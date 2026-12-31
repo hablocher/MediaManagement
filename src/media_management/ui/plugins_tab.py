@@ -100,6 +100,12 @@ class PluginsTab(QWidget):
         e_layout.addWidget(self.config_editor, stretch=1)
 
         save_row = QHBoxLayout()
+        btn_run_file = QPushButton("Executar em arquivo...")
+        btn_run_file.clicked.connect(self._run_plugins_on_file)
+        btn_run_folder = QPushButton("Executar em pasta...")
+        btn_run_folder.clicked.connect(self._run_plugins_on_folder)
+        save_row.addWidget(btn_run_file)
+        save_row.addWidget(btn_run_folder)
         save_row.addStretch()
         btn_save = QPushButton("Salvar Plugin")
         btn_save.setObjectName("primaryButton")
@@ -264,6 +270,34 @@ class PluginsTab(QWidget):
         )
         self.refresh_all()
         QMessageBox.information(self, "Plugins", f"Configuração de '{pid}' salva.")
+
+    def _run_plugins_on_file(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(self, "Selecionar arquivo para executar plugins")
+        if not file_path:
+            return
+        results = self.manager.process_file(file_path)
+        self.refresh_all()
+        summary = "\n".join(f"• {r.action}: {r.reason}" for r in results) or "Nenhum plugin aplicável."
+        QMessageBox.information(self, "Execução Manual de Plugins", summary)
+
+    def _run_plugins_on_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Selecionar pasta para executar plugins")
+        if not folder:
+            return
+        count = 0
+        actions = 0
+        for entry in sorted(Path(folder).iterdir()):
+            if entry.is_file():
+                res = self.manager.process_file(entry)
+                count += 1
+                actions += len(res)
+        self.refresh_all()
+        QMessageBox.information(
+            self,
+            "Execução Manual de Plugins",
+            f"Processados {count} arquivo(s) ({actions} execução(ões) de plugin).\n"
+            "Veja os detalhes em 'Triagem Manual' e 'Histórico & Desfazer'.",
+        )
 
     def _approve_review(self) -> None:
         row = self.review_list.currentRow()

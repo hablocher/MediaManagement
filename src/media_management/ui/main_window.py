@@ -31,7 +31,11 @@ from media_management.database import UnifiedDatabase
 from media_management.integrations.pipeline import index_file_in_finder
 from media_management.paths import get_default_config_ini_path, get_default_db_path
 from media_management.plugins import PluginManager
-from media_management.plugins.builtin import CalibreImporterPlugin, SmartOrganizerPlugin
+from media_management.plugins.builtin import (
+    CalibreImporterPlugin,
+    ComicRenamerPlugin,
+    SmartOrganizerPlugin,
+)
 from media_management.ui.calibre_tab import CalibreTab
 from media_management.ui.finder_tabs import FinderPickerTab
 from media_management.ui.plugins_tab import PluginsTab
@@ -76,10 +80,11 @@ class MediaManagementWindow(QMainWindow):
             db_path=resolved_db,
         )
 
-        # Sistema de plugins pós-download
+        # Sistema de plugins pós-download (encadeados por prioridade)
         self.plugin_manager = PluginManager(self.unified_db)
         self.plugin_manager.register(CalibreImporterPlugin(), enabled_by_default=True, priority=10)
         self.plugin_manager.register(SmartOrganizerPlugin(), enabled_by_default=True, priority=20)
+        self.plugin_manager.register(ComicRenamerPlugin(), enabled_by_default=True, priority=30)
 
         # Módulos principais (QMainWindow embutido precisa de WindowType.Widget)
         self.telegram_window = TelegramMainWindow(self.telegram_config_repo)

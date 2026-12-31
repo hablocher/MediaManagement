@@ -182,9 +182,9 @@ class PluginManager:
         channel_name: str = "",
         log: Optional[Callable[[str, str], None]] = None,
     ) -> List[PluginResult]:
-        """Executa plugins habilitados por ordem de prioridade para um arquivo."""
-        path = Path(file_path)
-        media_type = detect_media_type(path)
+        """Executa plugins habilitados por ordem de prioridade, encadeando movimentações."""
+        current_path = Path(file_path)
+        media_type = detect_media_type(current_path)
         logger = log or (lambda _msg, _level="info": None)
         results: List[PluginResult] = []
 
@@ -192,10 +192,10 @@ class PluginManager:
             if not meta["enabled"]:
                 continue
             plugin = self._plugins[meta["plugin_id"]]
-            if not plugin.supports_file(path):
+            if not plugin.supports_file(current_path):
                 continue
             ctx = PluginContext(
-                file_path=path,
+                file_path=current_path,
                 media_type=media_type,
                 db=self.db,
                 config=self.get_plugin_config(meta["plugin_id"]),
@@ -212,10 +212,14 @@ class PluginManager:
                     reason=f"{type(exc).__name__}: {exc}",
                 )
                 logger(f"[{plugin.plugin_id}] Erro: {res.reason}", "error")
-            self._record_action(plugin.plugin_id, str(path), res)
+            self._record_action(plugin.plugin_id, str(current_path), res)
             results.append(res)
-            if res.handled and res.action in {"moved", "imported"}:
+            if res.handled and res.action == "imported":
                 break
+            if res.handled and res.action == "moved" and res.destination:
+                next_path = Path(res.destination)
+                if next_path.exists():
+                    current_path = next_path
         return results
 
     def list_actions(
