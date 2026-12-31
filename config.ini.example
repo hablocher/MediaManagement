@@ -1,6 +1,6 @@
 [telegram]
-api_id = SEU_API_ID
-api_hash = SEU_API_HASH
+api_id = 0
+api_hash =
 
 [database]
 file = media_management.db

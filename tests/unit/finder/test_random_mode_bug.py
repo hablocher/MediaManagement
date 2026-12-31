@@ -12,7 +12,7 @@ from media_management.finder.sequential_selector import (
     get_next_unread_file,
     SequentialFileTracker
 )
-from random_file_picker import pick_random_file
+from media_management.finder.file_picker import pick_random_file
 
 
 def test_random_mode_sequence_detection():

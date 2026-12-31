@@ -4,7 +4,6 @@ import io
 import zipfile
 import random
 import shutil
-import os
 from pathlib import Path
 from typing import Optional, Tuple, Callable
 
@@ -48,7 +47,7 @@ except ImportError:
     HAS_MOVIE_POSTER = False
 
 try:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF
     HAS_PYMUPDF = True
 except ImportError:
     HAS_PYMUPDF = False

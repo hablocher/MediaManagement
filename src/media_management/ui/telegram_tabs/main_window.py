@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from typing import List, Optional
 
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QApplication,
@@ -48,6 +48,8 @@ from media_management.ui.telegram_tabs.workers import (
 
 class MainWindow(QMainWindow):
     """Janela principal com abas (Download, Varredura, Configurações) e log persistente."""
+
+    download_completed = pyqtSignal(object)  # DownloadSummary
 
     def __init__(self, config_repo: ConfigRepository) -> None:
         super().__init__()
@@ -679,6 +681,7 @@ class MainWindow(QMainWindow):
             "Busca Global — Download concluído",
             f"Baixados: {summary.downloaded} | Erros: {summary.errors_count}",
         )
+        self.download_completed.emit(summary)
 
     def _retry_history_errors(self, error_pairs: list) -> None:
         if self._active_worker is not None or not error_pairs:
@@ -727,6 +730,14 @@ class MainWindow(QMainWindow):
             f"Baixados: {summary.downloaded} | Calibre: {summary.imported} | "
             f"Duplicados: {summary.duplicates} | Erros: {summary.errors_count}",
         )
+        self.download_completed.emit(summary)
+
+    def prefill_global_search(self, query: str) -> None:
+        """Alterna para a aba de busca global e preenche o termo de pesquisa."""
+        self.tabs.setCurrentWidget(self.search_tab)
+        if hasattr(self.search_tab, "query_edit"):
+            self.search_tab.query_edit.setText(query)
+            self.search_tab.query_edit.setFocus()
 
     def _on_scan_finished(self, items: List[ScannedFileItem]) -> None:
         self.scan_tab.set_results(items)
@@ -745,6 +756,7 @@ class MainWindow(QMainWindow):
             "Importação por período concluída",
             f"Importados: {summary.imported} | Duplicados: {summary.duplicates} | Erros: {summary.errors_count}",
         )
+        self.download_completed.emit(summary)
 
     def _on_worker_error(self, err: str) -> None:
         self.append_log(f"[ERRO] {err}")

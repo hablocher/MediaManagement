@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_management.finder.file_loader import is_cloud_placeholder
-from random_file_picker.utils import system_utils_linux, system_utils_windows
+from media_management.finder import system_utils_linux, system_utils_windows
 
 
 class TestCloudPlaceholderWindowsBranches:

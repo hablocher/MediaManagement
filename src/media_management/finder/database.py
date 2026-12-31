@@ -11,7 +11,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional
 
 
 DEFAULT_DB_PATH = Path("media_finder.db")
@@ -387,6 +387,43 @@ class Database:
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
+
+    def pick_random_cached_file(
+        self,
+        keywords: Optional[List[str]] = None,
+        keywords_match_all: bool = False,
+        exclude_prefixes: Optional[List[str]] = None,
+        ignored_extensions: Optional[List[str]] = None,
+    ) -> Optional[str]:
+        """Sorteia um arquivo diretamente no SQLite (``ORDER BY RANDOM() LIMIT 1``)."""
+        clauses: List[str] = []
+        params: List[Any] = []
+
+        kws = [k.strip().lower() for k in (keywords or []) if k.strip()]
+        if kws:
+            joiner = " AND " if keywords_match_all else " OR "
+            sub = [f"LOWER(name) LIKE ?" for _ in kws]
+            clauses.append(f"({joiner.join(sub)})")
+            params.extend(f"%{k}%" for k in kws)
+
+        for prefix in exclude_prefixes or []:
+            if prefix:
+                clauses.append("name NOT LIKE ?")
+                params.append(f"{prefix}%")
+
+        for ext in ignored_extensions or []:
+            clean = ext.strip().lower().lstrip(".")
+            if clean:
+                clauses.append("LOWER(name) NOT LIKE ?")
+                params.append(f"%.{clean}")
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT path FROM cached_files {where_sql} ORDER BY RANDOM() LIMIT 1",
+                params,
+            ).fetchone()
+        return str(row["path"]) if row is not None else None
 
     def clear_file_cache(self) -> None:
         """Remove todos os dados de cache de arquivos."""

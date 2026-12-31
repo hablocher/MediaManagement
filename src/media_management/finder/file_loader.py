@@ -28,11 +28,9 @@ def is_cloud_placeholder(file_path: str) -> Tuple[bool, str]:
         if sys.platform == 'win32':
             try:
                 import ctypes
-                from ctypes import wintypes
                 
                 # Constantes do Windows
                 FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000  # OneDrive placeholder
-                FILE_ATTRIBUTE_PINNED = 0x00080000
                 FILE_ATTRIBUTE_UNPINNED = 0x00100000
                 
                 # Obter atributos do arquivo

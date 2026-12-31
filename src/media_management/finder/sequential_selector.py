@@ -8,10 +8,7 @@ from media_management.finder.database import Database
 from media_management.finder.file_picker import (
     cleanup_temp_dir,
     collect_files,
-    extract_file_from_zip,
     get_temp_extraction_dir,
-    list_files_in_zip,
-    pick_random_file_with_zip_support,
 )
 from media_management.finder.security import safe_extract_rar, safe_extract_zip
 

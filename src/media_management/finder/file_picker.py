@@ -3,7 +3,7 @@ import random
 import subprocess
 import platform
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Optional
 import time
 import zipfile
 import tempfile
@@ -267,95 +267,91 @@ def collect_files(folders: List[str], exclude_prefix: str = "_L_", check_accessi
     valid_files = []
     file_data = []  # Para salvar no cache
     files_skipped = 0
-    
+    keywords_lower = [kw.lower() for kw in keywords] if keywords else []
+
     for folder in folders:
         folder_path = Path(folder)
-        
+
         if not folder_path.exists():
             print(f"Aviso: A pasta '{folder}' não existe ou não está disponível. Ignorando...")
             continue
-            
+
         if not folder_path.is_dir():
             print(f"Aviso: '{folder}' não é um diretório. Ignorando...")
             continue
-        
+
         print(f"Escaneando: {folder}...")
-        
-        # Percorre recursivamente todos os arquivos
-        try:
-            for file_path in folder_path.rglob('*'):
-                try:
-                    # Verifica se é um arquivo (mesmo que esteja só na nuvem)
-                    if not file_path.is_file():
-                        continue
-                    
-                    # Verifica se alguma parte do caminho é uma pasta oculta ('.') ou ignorada
-                    rel_parent_parts = file_path.relative_to(folder_path).parts[:-1]
-                    if any(part.startswith('.') for part in rel_parent_parts):
-                        continue
-                    if ignored_folder_set and any(part.lower() in ignored_folder_set for part in file_path.parts[:-1]):
-                        continue
-                    
-                    # Verifica se o nome do arquivo começa com '.'
-                    if file_path.name.startswith('.'):
-                        continue
-                    
-                    # Verifica se o nome do arquivo começa com algum prefixo excluído
-                    if exclude_prefixes and any(file_path.name.startswith(prefix) for prefix in exclude_prefixes):
-                        continue
-                    
-                    # Filtra por extensões ignoradas
-                    if ignored_ext_set:
-                        file_ext = file_path.suffix.lower().lstrip('.')
-                        if file_ext in ignored_ext_set:
-                            continue
-                    
-                    # Filtra por palavras-chave se fornecidas
-                    if keywords:
-                        file_name_lower = file_path.name.lower()
-                        keywords_lower = [kw.lower() for kw in keywords]
-                        if keywords_match_all:
-                            # Modo AND: todas as palavras devem estar presentes
-                            if not all(keyword in file_name_lower for keyword in keywords_lower):
+
+        # Percorre recursivamente com os.scandir() (muito mais rápido em nuvem/Windows
+        # e poda pastas ocultas/ignoradas antes de entrar nelas)
+        stack = [str(folder_path)]
+        while stack:
+            current_dir = stack.pop()
+            try:
+                with os.scandir(current_dir) as entries:
+                    for entry in entries:
+                        try:
+                            name = entry.name
+                            if name.startswith('.'):
                                 continue
-                        else:
-                            # Modo OR: ao menos UMA palavra-chave está no nome do arquivo
-                            if not any(keyword in file_name_lower for keyword in keywords_lower):
+                            if entry.is_dir(follow_symlinks=False):
+                                if ignored_folder_set and name.lower() in ignored_folder_set:
+                                    continue
+                                stack.append(entry.path)
                                 continue
-                    
-                    # Verifica acessibilidade apenas se solicitado
-                    if check_accessibility:
-                        if not is_file_accessible(file_path):
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+
+                            # Verifica prefixos excluídos
+                            if exclude_prefixes and any(name.startswith(prefix) for prefix in exclude_prefixes):
+                                continue
+
+                            # Filtra por extensões ignoradas
+                            if ignored_ext_set:
+                                dot_idx = name.rfind('.')
+                                file_ext = name[dot_idx + 1:].lower() if dot_idx != -1 else ''
+                                if file_ext in ignored_ext_set:
+                                    continue
+
+                            # Filtra por palavras-chave (já normalizadas fora do loop)
+                            if keywords_lower:
+                                file_name_lower = name.lower()
+                                if keywords_match_all:
+                                    if not all(kw in file_name_lower for kw in keywords_lower):
+                                        continue
+                                else:
+                                    if not any(kw in file_name_lower for kw in keywords_lower):
+                                        continue
+
+                            file_str = entry.path
+
+                            # Verifica acessibilidade apenas se solicitado
+                            if check_accessibility and not is_file_accessible(Path(file_str)):
+                                files_skipped += 1
+                                continue
+
+                            valid_files.append(file_str)
+
+                            # Reutiliza stat do DirEntry (evita round-trip extra em nuvem)
+                            try:
+                                file_stat = entry.stat(follow_symlinks=False)
+                                file_data.append({
+                                    'path': file_str,
+                                    'size': file_stat.st_size,
+                                    'mtime': file_stat.st_mtime,
+                                    'name': name
+                                })
+                            except (OSError, PermissionError):
+                                file_data.append({
+                                    'path': file_str,
+                                    'name': name
+                                })
+                        except (OSError, PermissionError):
                             files_skipped += 1
                             continue
-                    
-                    file_str = str(file_path)
-                    valid_files.append(file_str)
-                    
-                    # Armazena dados para cache
-                    try:
-                        file_stat = file_path.stat()
-                        file_data.append({
-                            'path': file_str,
-                            'size': file_stat.st_size,
-                            'mtime': file_stat.st_mtime,
-                            'name': file_path.name
-                        })
-                    except (OSError, PermissionError):
-                        # Se não conseguir stat, adiciona só o path
-                        file_data.append({
-                            'path': file_str,
-                            'name': file_path.name
-                        })
-                    
-                except (OSError, PermissionError) as e:
-                    # Ignora arquivos inacessíveis silenciosamente
-                    files_skipped += 1
-                    continue
-                    
-        except (OSError, PermissionError) as e:
-            print(f"Aviso: Erro ao acessar '{folder}': {e}")
-            continue
+            except (OSError, PermissionError) as e:
+                print(f"Aviso: Erro ao acessar '{current_dir}': {e}")
+                continue
     
     if files_skipped > 0 and check_accessibility:
         print(f"\nAviso: {files_skipped} arquivo(s) ignorado(s) (não disponíveis localmente)")

@@ -47,6 +47,8 @@ def _cmd_pick(args: argparse.Namespace) -> int:
         keywords=args.keyword or None,
     )
     chosen = result[0] if isinstance(result, tuple) else result
+    if isinstance(chosen, dict):
+        chosen = chosen.get("file_path")
     if not chosen:
         print("Nenhum arquivo encontrado.", file=sys.stderr)
         return 1
