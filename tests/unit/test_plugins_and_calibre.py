@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from media_management.database import UnifiedDatabase
-from media_management.finder.calibre_picker import pick_random_calibre_book
+from media_management.calibre.picker import pick_random_calibre_book
 from media_management.plugins import PluginManager
 from media_management.plugins.builtin import CalibreImporterPlugin, SmartOrganizerPlugin
 

@@ -24,22 +24,10 @@ def create_telegram_config_repo(
     config_ini_path: Optional[Path | str] = None,
     db_path: Optional[Path | str] = None,
 ) -> TelegramConfigRepository:
-    """Cria o ``ConfigRepository`` do módulo Telegram apontando para o banco unificado."""
+    """Cria o ``ConfigRepository`` do Telegram integrado ao banco unificado."""
     ini_path = str(config_ini_path) if config_ini_path else str(get_default_config_ini_path())
-    repo = TelegramConfigRepository(ini_path)
-    if db_path is not None:
-        # Sobrescreve o arquivo de banco para usar o SQLite unificado quando informado
-        resolved_db = str(db_path)
-        orig_load = repo.load
-
-        def _load_with_unified_db() -> AppConfig:
-            cfg = orig_load()
-            if not cfg.database_file or cfg.database_file == "telegram_downloads.db":
-                cfg.database_file = resolved_db
-            return cfg
-
-        repo.load = _load_with_unified_db  # type: ignore[method-assign]
-    return repo
+    resolved_db = str(db_path) if db_path is not None else None
+    return TelegramConfigRepository(ini_path, db_path=resolved_db)
 
 
 def create_finder_config_manager(

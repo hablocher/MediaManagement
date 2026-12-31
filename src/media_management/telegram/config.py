@@ -5,7 +5,7 @@ from __future__ import annotations
 import configparser
 import os
 from dataclasses import dataclass, field
-from typing import List, Set
+from typing import List, Optional, Set
 
 DEFAULT_CONFIG_FILENAME = "config.ini"
 
@@ -233,11 +233,12 @@ class ChannelConfig:
 
 
 class ConfigRepository:
-    """Responsável por ler e persistir AppConfig em config.ini."""
+    """Responsável por ler e persistir AppConfig em config.ini (+ settings SQLite opcional)."""
 
-    def __init__(self, config_path: str) -> None:
+    def __init__(self, config_path: str, db_path: Optional[str] = None) -> None:
         self.config_path = os.path.abspath(config_path)
         self.base_dir = os.path.dirname(self.config_path)
+        self.db_path = db_path
 
     def load(self) -> AppConfig:
         if not os.path.exists(self.config_path):
@@ -272,7 +273,7 @@ class ConfigRepository:
         )
         api_hash = env_api_hash or parser.get("telegram", "api_hash", fallback="").strip()
 
-        return AppConfig(
+        cfg = AppConfig(
             api_id=api_id,
             api_hash=api_hash,
             channel_id=parser.getint("download", "channel_id", fallback=0),
@@ -293,16 +294,14 @@ class ConfigRepository:
             imported_history_file=parser.get(
                 "download", "imported_history_file", fallback="imported_history.jsonl"
             ).strip(),
-            database_file=db_file,
+            database_file=self.db_path or db_file,
             global_download_interval=parser.getint(
                 "scheduler", "global_download_interval", fallback=3
             ),
             interval_jitter_percent=parser.getint(
                 "scheduler", "interval_jitter_percent", fallback=25
             ),
-            files_per_turn=parser.getint(
-                "scheduler", "files_per_turn", fallback=1
-            ),
+            files_per_turn=parser.getint("scheduler", "files_per_turn", fallback=1),
             max_downloads_per_session=parser.getint(
                 "scheduler", "max_downloads_per_session", fallback=0
             ),
@@ -321,23 +320,55 @@ class ConfigRepository:
             check_on_startup=parser.getboolean(
                 "scheduler", "check_on_startup", fallback=False
             ),
-            search_history_limit=parser.getint(
-                "search", "history_limit", fallback=30
-            ),
-            calibre_library_path=parser.get(
-                "calibre", "library_path", fallback=""
-            ).strip(),
-            calibredb_path=parser.get(
-                "calibre", "calibredb_path", fallback="calibredb"
-            ).strip(),
-            ebook_meta_path=parser.get(
-                "calibre", "ebook_meta_path", fallback="ebook-meta"
-            ).strip(),
+            search_history_limit=parser.getint("search", "history_limit", fallback=30),
+            calibre_library_path=parser.get("calibre", "library_path", fallback="").strip(),
+            calibredb_path=parser.get("calibre", "calibredb_path", fallback="calibredb").strip(),
+            ebook_meta_path=parser.get("calibre", "ebook_meta_path", fallback="ebook-meta").strip(),
             calibre_log_file=parser.get(
                 "calibre", "log_file", fallback="calibre_duplicates.log"
             ).strip(),
             base_dir=self.base_dir,
         )
+
+        # Quando integrado ao banco unificado, sobrepõe preferências não secretas
+        if self.db_path:
+            from media_management.database import UnifiedDatabase
+
+            try:
+                with UnifiedDatabase(self.db_path) as udb:
+                    for field_name in (
+                        "global_download_interval",
+                        "interval_jitter_percent",
+                        "files_per_turn",
+                        "max_downloads_per_session",
+                        "max_concurrent_downloads",
+                        "auto_check_enabled",
+                        "auto_check_interval_minutes",
+                        "minimize_to_tray",
+                        "check_on_startup",
+                        "search_history_limit",
+                        "calibredb_path",
+                        "ebook_meta_path",
+                    ):
+                        prefix = (
+                            "calibre_"
+                            if field_name in {"calibredb_path", "ebook_meta_path"}
+                            else "tg_scheduler_"
+                        )
+                        if field_name == "search_history_limit":
+                            prefix = "tg_"
+                        val = udb.finder.get_setting(f"{prefix}{field_name}", None)
+                        if val is not None:
+                            cur = getattr(cfg, field_name)
+                            if isinstance(cur, bool):
+                                setattr(cfg, field_name, bool(val))
+                            elif isinstance(cur, int):
+                                setattr(cfg, field_name, int(val))
+                            else:
+                                setattr(cfg, field_name, str(val))
+            except Exception:
+                pass
+        return cfg
 
     def save(self, config: AppConfig) -> None:
         parser = configparser.ConfigParser()
@@ -346,30 +377,51 @@ class ConfigRepository:
             "api_hash": config.api_hash.strip(),
         }
         parser["database"] = {
-            "file": config.database_file.strip() or "telegram_downloads.db",
+            "file": (self.db_path or config.database_file.strip() or "telegram_downloads.db"),
         }
-        parser["scheduler"] = {
-            "global_download_interval": str(max(0, config.global_download_interval)),
-            "interval_jitter_percent": str(
-                min(90, max(0, config.interval_jitter_percent))
-            ),
-            "files_per_turn": str(max(1, config.files_per_turn)),
-            "max_downloads_per_session": str(max(0, config.max_downloads_per_session)),
-            "max_concurrent_downloads": str(max(1, config.max_concurrent_downloads)),
-            "auto_check_enabled": "true" if config.auto_check_enabled else "false",
-            "auto_check_interval_minutes": str(
-                max(1, config.auto_check_interval_minutes)
-            ),
-            "minimize_to_tray": "true" if config.minimize_to_tray else "false",
-            "check_on_startup": "true" if config.check_on_startup else "false",
-        }
-        parser["search"] = {
-            "history_limit": str(max(1, config.search_history_limit)),
-        }
-        parser["calibre"] = {
-            "calibredb_path": config.calibredb_path.strip() or "calibredb",
-            "ebook_meta_path": config.ebook_meta_path.strip() or "ebook-meta",
-        }
+        if self.db_path:
+            from media_management.database import UnifiedDatabase
+
+            with UnifiedDatabase(self.db_path) as udb:
+                udb.finder.set_many_settings(
+                    {
+                        "tg_scheduler_global_download_interval": max(0, config.global_download_interval),
+                        "tg_scheduler_interval_jitter_percent": min(90, max(0, config.interval_jitter_percent)),
+                        "tg_scheduler_files_per_turn": max(1, config.files_per_turn),
+                        "tg_scheduler_max_downloads_per_session": max(0, config.max_downloads_per_session),
+                        "tg_scheduler_max_concurrent_downloads": max(1, config.max_concurrent_downloads),
+                        "tg_scheduler_auto_check_enabled": bool(config.auto_check_enabled),
+                        "tg_scheduler_auto_check_interval_minutes": max(1, config.auto_check_interval_minutes),
+                        "tg_scheduler_minimize_to_tray": bool(config.minimize_to_tray),
+                        "tg_scheduler_check_on_startup": bool(config.check_on_startup),
+                        "tg_search_history_limit": max(1, config.search_history_limit),
+                        "calibre_calibredb_path": config.calibredb_path.strip() or "calibredb",
+                        "calibre_ebook_meta_path": config.ebook_meta_path.strip() or "ebook-meta",
+                    }
+                )
+        else:
+            parser["scheduler"] = {
+                "global_download_interval": str(max(0, config.global_download_interval)),
+                "interval_jitter_percent": str(
+                    min(90, max(0, config.interval_jitter_percent))
+                ),
+                "files_per_turn": str(max(1, config.files_per_turn)),
+                "max_downloads_per_session": str(max(0, config.max_downloads_per_session)),
+                "max_concurrent_downloads": str(max(1, config.max_concurrent_downloads)),
+                "auto_check_enabled": "true" if config.auto_check_enabled else "false",
+                "auto_check_interval_minutes": str(
+                    max(1, config.auto_check_interval_minutes)
+                ),
+                "minimize_to_tray": "true" if config.minimize_to_tray else "false",
+                "check_on_startup": "true" if config.check_on_startup else "false",
+            }
+            parser["search"] = {
+                "history_limit": str(max(1, config.search_history_limit)),
+            }
+            parser["calibre"] = {
+                "calibredb_path": config.calibredb_path.strip() or "calibredb",
+                "ebook_meta_path": config.ebook_meta_path.strip() or "ebook-meta",
+            }
 
         with open(self.config_path, "w", encoding="utf-8") as fh:
             parser.write(fh)

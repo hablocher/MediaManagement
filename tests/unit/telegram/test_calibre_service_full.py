@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from media_management.telegram.calibre_service import (
+from media_management.calibre.service import (
     CalibreCatalog,
     CalibreService,
     invalidate_catalog_cache,

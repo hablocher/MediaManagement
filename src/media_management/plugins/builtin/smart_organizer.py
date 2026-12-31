@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -93,7 +94,54 @@ def _score_folder(collection_norm: str, filename_norm: str, folder_name_norm: st
         return 0.65
     if ratio >= 1.0 and len(next(iter(tokens_folder))) >= 5:
         return 0.70
+    if collection_norm and len(collection_norm) >= 4:
+        fuzzy = difflib.SequenceMatcher(None, collection_norm, folder_name_norm).ratio()
+        if fuzzy >= 0.82:
+            return round(min(0.84, fuzzy), 2)
     return min(0.50, ratio * 0.5)
+
+
+def _score_folder_by_existing_files(
+    collection_norm: str,
+    folder: Path,
+    allowed_exts: set[str],
+) -> Tuple[float, str]:
+    """Camada 1: verifica se a pasta já contém outras edições da mesma série.
+
+    Ex.: se a pasta já tem ``Felon #02.cbr`` e ``Felon #03.cbr``, ``Felon #01.cbr``
+    pertence a ela com altíssima confiança mesmo se a pasta se chamar ``F`` ou
+    ``Minisséries``.
+    """
+    if not collection_norm or len(collection_norm) < 3:
+        return (0.0, "")
+    matches = 0
+    matched_sample = ""
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                ext = os.path.splitext(entry.name)[1].lower()
+                if ext not in allowed_exts:
+                    continue
+                existing_col = _normalize(extract_collection_name(entry.name))
+                if not existing_col or len(existing_col) < 3:
+                    continue
+                if existing_col == collection_norm:
+                    matches += 1
+                    matched_sample = entry.name
+                elif len(collection_norm) >= 5 and len(existing_col) >= 5:
+                    if difflib.SequenceMatcher(None, collection_norm, existing_col).ratio() >= 0.9:
+                        matches += 1
+                        matched_sample = entry.name
+    except OSError:
+        return (0.0, "")
+
+    if matches >= 2:
+        return (0.98, f"Mesma série já existe na pasta ({matches} edições, ex.: {matched_sample})")
+    if matches == 1:
+        return (0.92, f"Edição da mesma série já existe na pasta (ex.: {matched_sample})")
+    return (0.0, "")
 
 
 def _is_within_root(candidate: Path, root: Path) -> bool:
@@ -210,6 +258,17 @@ class SmartOrganizerPlugin(PostDownloadPlugin):
         col_norm = _normalize(collection)
         file_norm = _normalize(ctx.file_path.stem)
 
+        # Camada 1: verifica arquivos já existentes dentro de cada subpasta
+        content_hits: List[Tuple[float, Path, str]] = []
+        for folder in candidates:
+            c_score, c_reason = _score_folder_by_existing_files(
+                col_norm, folder, self.supported_extensions
+            )
+            if c_score > 0:
+                content_hits.append((c_score, folder, c_reason))
+        content_hits.sort(key=lambda x: x[0], reverse=True)
+
+        # Camada 2: correspondência determinística + fuzzy pelo nome da pasta
         scored: List[Tuple[float, Path]] = []
         for folder in candidates:
             score = _score_folder(col_norm, file_norm, _normalize(folder.name))
@@ -218,11 +277,14 @@ class SmartOrganizerPlugin(PostDownloadPlugin):
         scored.sort(key=lambda x: x[0], reverse=True)
 
         threshold = float(cfg.get("confidence_threshold", 0.75))
-        best_folder: Optional[Path] = scored[0][1] if scored else None
-        best_conf: float = scored[0][0] if scored else 0.0
-        reason = f"Correspondência determinística para '{collection}'" if best_folder else ""
-
-        suggestions = [str(f) for _, f in scored[:3]]
+        if content_hits and (not scored or content_hits[0][0] >= scored[0][0]):
+            best_conf, best_folder, reason = content_hits[0]
+            suggestions = [str(f) for _, f, _ in content_hits[:3]]
+        else:
+            best_folder = scored[0][1] if scored else None
+            best_conf = scored[0][0] if scored else 0.0
+            reason = f"Correspondência determinística para '{collection}'" if best_folder else ""
+            suggestions = [str(f) for _, f in scored[:3]]
 
         # Camada 2: Gemini API opcional somente se Camada 1 ficar abaixo do limiar
         if best_conf < threshold and bool(cfg.get("use_ai", False)):

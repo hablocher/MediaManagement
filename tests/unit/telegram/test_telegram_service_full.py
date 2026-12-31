@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from telethon import errors
 
-from media_management.telegram.calibre_service import CalibreImportResult
+from media_management.calibre.service import CalibreImportResult
 from media_management.telegram.config import AppConfig
 from media_management.telegram.telegram_service import TelegramService
 

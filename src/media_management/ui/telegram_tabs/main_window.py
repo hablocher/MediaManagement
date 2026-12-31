@@ -733,9 +733,15 @@ class MainWindow(QMainWindow):
         self.download_completed.emit(summary)
 
     def prefill_global_search(self, query: str) -> None:
-        """Alterna para a aba de busca global e preenche o termo de pesquisa."""
+        """Alterna para a aba de busca global e preenche o campo 'Palavras:'."""
         self.tabs.setCurrentWidget(self.search_tab)
-        if hasattr(self.search_tab, "query_edit"):
+        if hasattr(self.search_tab, "query_combo"):
+            self.search_tab.query_combo.setCurrentText(query)
+            le = self.search_tab.query_combo.lineEdit()
+            if le is not None:
+                le.setFocus()
+                le.selectAll()
+        elif hasattr(self.search_tab, "query_edit"):
             self.search_tab.query_edit.setText(query)
             self.search_tab.query_edit.setFocus()
 

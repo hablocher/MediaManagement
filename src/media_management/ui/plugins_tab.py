@@ -7,11 +7,13 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMessageBox,
     QPlainTextEdit,
@@ -24,12 +26,27 @@ from PyQt6.QtWidgets import (
 )
 
 from media_management.finder.file_picker import open_folder
+from media_management.finder.missing_issues import MissingIssueSeries, find_missing_issues
 from media_management.integrations.pipeline import index_file_in_finder
 from media_management.plugins.manager import PluginManager
 
 
+class _MissingIssuesWorker(QThread):
+    finished_scan = pyqtSignal(list)
+
+    def __init__(self, root_path: str, max_depth: int = 4, parent=None) -> None:
+        super().__init__(parent)
+        self.root_path = root_path
+        self.max_depth = max_depth
+
+    def run(self) -> None:
+        self.finished_scan.emit(find_missing_issues(self.root_path, max_depth=self.max_depth))
+
+
 class PluginsTab(QWidget):
-    """Gerencia plugins pós-download, triagem manual e desfazer movimentações."""
+    """Gerencia plugins pós-download, triagem manual, edições faltantes e desfazer."""
+
+    search_in_telegram_requested = pyqtSignal(str)
 
     def __init__(self, manager: PluginManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -37,6 +54,8 @@ class PluginsTab(QWidget):
         self._plugins_meta: List[Dict[str, Any]] = []
         self._review_actions: List[Dict[str, Any]] = []
         self._history_actions: List[Dict[str, Any]] = []
+        self._missing_items: List[MissingIssueSeries] = []
+        self._scan_worker: Optional[_MissingIssuesWorker] = None
         self._build_ui()
         self.refresh_all()
 
@@ -141,6 +160,43 @@ class PluginsTab(QWidget):
         h_btns.addWidget(btn_h_refresh)
         h_layout.addLayout(h_btns)
         self.tabs.addTab(hist_page, "Histórico && Desfazer")
+
+        # Aba 4: Edições Faltantes (Quadrinhos)
+        missing_page = QWidget()
+        m_layout = QVBoxLayout(missing_page)
+        m_row = QHBoxLayout()
+        m_row.addWidget(QLabel("Pasta raiz:"))
+        self.missing_root_edit = QLineEdit()
+        org_cfg = self.manager.get_plugin_config("smart_organizer")
+        self.missing_root_edit.setText(str(org_cfg.get("comic_target_root", "") or ""))
+        btn_m_browse = QPushButton("Procurar...")
+        btn_m_browse.clicked.connect(self._browse_missing_root)
+        self.btn_m_scan = QPushButton("Escanear Faltantes")
+        self.btn_m_scan.setObjectName("primaryButton")
+        self.btn_m_scan.clicked.connect(self._start_missing_scan)
+        m_row.addWidget(self.missing_root_edit, stretch=1)
+        m_row.addWidget(btn_m_browse)
+        m_row.addWidget(self.btn_m_scan)
+        m_layout.addLayout(m_row)
+
+        self.missing_status_lbl = QLabel("")
+        self.missing_status_lbl.setObjectName("pageSubtitle")
+        m_layout.addWidget(self.missing_status_lbl)
+
+        self.missing_list = QListWidget()
+        m_layout.addWidget(self.missing_list, stretch=1)
+
+        m_btns = QHBoxLayout()
+        btn_m_search = QPushButton("Buscar faltantes no Telegram")
+        btn_m_search.setObjectName("successButton")
+        btn_m_search.clicked.connect(self._search_selected_missing)
+        btn_m_open = QPushButton("Abrir pasta da série")
+        btn_m_open.clicked.connect(self._open_selected_missing_folder)
+        m_btns.addWidget(btn_m_search)
+        m_btns.addWidget(btn_m_open)
+        m_btns.addStretch()
+        m_layout.addLayout(m_btns)
+        self.tabs.addTab(missing_page, "Edições Faltantes")
 
         self.tabs.currentChanged.connect(lambda _idx: self.refresh_all())
         root.addWidget(self.tabs, stretch=1)
@@ -277,6 +333,62 @@ class PluginsTab(QWidget):
         else:
             QMessageBox.warning(self, "Desfazer", msg)
         self.refresh_all()
+
+    # ---------- Edições Faltantes ----------
+
+    def _browse_missing_root(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Selecionar pasta raiz de quadrinhos")
+        if folder:
+            self.missing_root_edit.setText(folder)
+
+    def _start_missing_scan(self) -> None:
+        root = self.missing_root_edit.text().strip()
+        if not root or not Path(root).exists():
+            QMessageBox.information(self, "Edições Faltantes", "Informe uma pasta raiz válida.")
+            return
+        if self._scan_worker is not None:
+            return
+        self.btn_m_scan.setEnabled(False)
+        self.missing_status_lbl.setText(f"Escaneando {root}...")
+        self._scan_worker = _MissingIssuesWorker(root, max_depth=4, parent=self)
+        self._scan_worker.finished_scan.connect(self._on_missing_scan_done)
+        self._scan_worker.finished.connect(self._cleanup_scan_worker)
+        self._scan_worker.start()
+
+    def _on_missing_scan_done(self, items: List[MissingIssueSeries]) -> None:
+        self._missing_items = items
+        self.missing_list.clear()
+        for item in items:
+            miss_str = ", ".join(f"#{n:02d}" for n in item.missing_numbers[:10])
+            if len(item.missing_numbers) > 10:
+                miss_str += f" (+{len(item.missing_numbers) - 10})"
+            found_str = ", ".join(f"#{n:02d}" for n in item.found_numbers[:6])
+            self.missing_list.addItem(
+                f"{item.series_name} — falta(m): {miss_str} (tem {found_str}) | {item.folder}"
+            )
+        self.missing_status_lbl.setText(
+            f"Varredura concluída: {len(items)} série(s) com edições faltantes."
+        )
+
+    def _cleanup_scan_worker(self) -> None:
+        if self._scan_worker is not None:
+            self._scan_worker.deleteLater()
+            self._scan_worker = None
+        self.btn_m_scan.setEnabled(True)
+
+    def _search_selected_missing(self) -> None:
+        row = self.missing_list.currentRow()
+        if not (0 <= row < len(self._missing_items)):
+            return
+        item = self._missing_items[row]
+        if item.missing_numbers:
+            query = item.suggested_query()
+            self.search_in_telegram_requested.emit(query)
+
+    def _open_selected_missing_folder(self) -> None:
+        row = self.missing_list.currentRow()
+        if 0 <= row < len(self._missing_items):
+            open_folder(self._missing_items[row].folder)
 
 
 __all__ = ["PluginsTab"]

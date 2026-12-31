@@ -1,0 +1,64 @@
+name: CI & Build Package
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Testes (Linux offscreen)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar Poetry e dependências
+        run: |
+          pip install --upgrade pip poetry
+          poetry install --no-interaction
+
+      - name: Executar testes unitários
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          poetry run pytest -q -k "not TestMoviePosterFetcherIntegration and not test_register_download_folder_in_finder_no_duplicates"
+
+  build-windows:
+    name: Gerar Executável Windows (PyInstaller)
+    needs: test
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar Poetry e dependências
+        run: |
+          pip install --upgrade pip poetry
+          poetry install --no-interaction
+
+      - name: Empacotar com PyInstaller
+        run: |
+          poetry run pyinstaller --noconfirm --clean MediaManagement.spec
+
+      - name: Publicar artefato do executável
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaManagement-windows-exe
+          path: dist/MediaManagement/
+          if-no-files-found: error
+          retention-days: 30

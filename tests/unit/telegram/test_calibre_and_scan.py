@@ -1,6 +1,6 @@
 """Testes para CalibreCatalog e classificação de arquivos na varredura."""
 
-from media_management.telegram.calibre_service import CalibreCatalog, normalize_text
+from media_management.calibre.service import CalibreCatalog, normalize_text
 from media_management.telegram.state import ImportedRecord
 from media_management.telegram.telegram_service import TelegramService
 

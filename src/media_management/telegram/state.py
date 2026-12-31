@@ -6,7 +6,7 @@ import datetime
 import os
 from typing import Dict, Optional, Sequence, Set
 
-from media_management.telegram.calibre_service import normalize_text
+from media_management.calibre.service import normalize_text
 from media_management.telegram.config import AppConfig, ChannelConfig
 from media_management.telegram.database import ImportedRecord, StateDatabase
 

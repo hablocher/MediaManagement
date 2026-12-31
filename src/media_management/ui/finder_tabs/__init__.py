@@ -1,23 +1,26 @@
-"""Abas e diálogos PyQt6 do módulo Media Finder."""
+"""Abas e painéis PyQt6 do módulo Media Finder."""
 
-from .dialogs import (
-    AdvancedSettingsDialog,
-    FavoritesDialog,
-    InstantSearchDialog,
-    PresetsDialog,
-    ProgressDialog,
-    StatsDialog,
+from .history_panel import HistoryPanel
+from .panels import (
+    AdvancedSettingsPanel,
+    FavoritesPanel,
+    InstantSearchPanel,
+    PresetsPanel,
+    ProgressPanel,
+    StatsPanel,
 )
-from .library_tab import FinderLibraryTab
 from .picker_tab import FinderPickerTab
+from .workers import PickWorker, PreviewWorker
 
 __all__ = [
-    "AdvancedSettingsDialog",
-    "FavoritesDialog",
-    "FinderLibraryTab",
+    "AdvancedSettingsPanel",
+    "FavoritesPanel",
     "FinderPickerTab",
-    "InstantSearchDialog",
-    "PresetsDialog",
-    "ProgressDialog",
-    "StatsDialog",
+    "HistoryPanel",
+    "InstantSearchPanel",
+    "PickWorker",
+    "PresetsPanel",
+    "PreviewWorker",
+    "ProgressPanel",
+    "StatsPanel",
 ]

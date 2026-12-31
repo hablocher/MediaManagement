@@ -177,6 +177,9 @@ class UnifiedDatabase:
         self.db_path = str(resolved)
         self.finder = FinderDatabase(self.db_path)
         self.telegram = TelegramDatabase(self.db_path)
+        from media_management.migrations import run_migrations
+
+        run_migrations(self.finder._conn)
 
     def close(self) -> None:
         """Fecha ambas as conexões SQLite."""

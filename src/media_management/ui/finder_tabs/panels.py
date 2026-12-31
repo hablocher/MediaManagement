@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -257,24 +258,42 @@ class FavoritesPanel(QWidget):
 
 
 class InstantSearchPanel(QWidget):
-    """Painel de busca instantânea (SQLite FTS5)."""
+    """Painel de busca instantânea unificada (Finder, Telegram, Calibre, Favoritos, Lidos)."""
 
     def __init__(
         self,
         service: LibraryService,
         on_open: Callable[[str], None],
+        db: Optional[Any] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._service = service
+        self._db = db
         self._on_open = on_open
         self._results: List[str] = []
 
         layout = QVBoxLayout(self)
+        top_row = QHBoxLayout()
+        top_row.addWidget(QLabel("Origem:"))
+        self.source_combo = QComboBox()
+        for label, key in (
+            ("Todos", "all"),
+            ("Finder / Local", "finder"),
+            ("Telegram", "telegram"),
+            ("Calibre", "calibre"),
+            ("Favoritos", "favorites"),
+            ("Lidos", "read"),
+        ):
+            self.source_combo.addItem(label, key)
+        self.source_combo.currentIndexChanged.connect(lambda _i: self._do_search(self.query_edit.text()))
+        top_row.addWidget(self.source_combo)
+
         self.query_edit = QLineEdit()
-        self.query_edit.setPlaceholderText("Digite para buscar instantaneamente no catálogo local...")
+        self.query_edit.setPlaceholderText("Digite para buscar na biblioteca unificada...")
         self.query_edit.textChanged.connect(self._do_search)
-        layout.addWidget(self.query_edit)
+        top_row.addWidget(self.query_edit, stretch=1)
+        layout.addLayout(top_row)
 
         self.list_widget = QListWidget()
         self.list_widget.itemDoubleClicked.connect(lambda _item: self._open_selected())
@@ -294,10 +313,34 @@ class InstantSearchPanel(QWidget):
         btns.addStretch()
         layout.addLayout(btns)
 
+    def refresh(self) -> None:
+        self._do_search(self.query_edit.text())
+
     def _do_search(self, text: str) -> None:
         self.list_widget.clear()
         self._results = []
         query = text.strip()
+        source = str(self.source_combo.currentData() or "all")
+        if self._db is not None:
+            from media_management.integrations.pipeline import list_unified_library
+
+            found = list_unified_library(self._db, source_filter=source, query=query, limit=200)
+            for item in found:
+                path = str(item.get("path") or "")
+                name = str(item.get("name") or Path(path).name)
+                origin = str(item.get("source") or "")
+                flags = []
+                if item.get("is_favorite"):
+                    flags.append("★")
+                if item.get("is_read"):
+                    flags.append("Lido")
+                badge = f"[{' | '.join([origin] + flags)}]" if origin or flags else ""
+                label = f"{badge} {name}".strip()
+                if path:
+                    label = f"{label} — {path}"
+                self._results.append(path)
+                self.list_widget.addItem(label)
+            return
         if not query:
             return
         found = self._service.instant_search(query, limit=150)

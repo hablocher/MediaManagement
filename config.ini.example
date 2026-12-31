@@ -4,23 +4,3 @@ api_hash =
 
 [database]
 file = media_management.db
-
-[scheduler]
-global_download_interval = 3
-interval_jitter_percent = 25
-files_per_turn = 1
-max_downloads_per_session = 0
-max_concurrent_downloads = 2
-auto_check_enabled = false
-auto_check_interval_minutes = 30
-minimize_to_tray = true
-
-[search]
-history_limit = 30
-
-[calibre]
-calibredb_path = calibredb
-ebook_meta_path = ebook-meta
-
-[finder]
-tmdb_api_key =

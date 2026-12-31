@@ -5,7 +5,7 @@ import datetime
 import os
 from types import SimpleNamespace
 
-from media_management.telegram.calibre_service import CalibreImportResult
+from media_management.calibre.service import CalibreImportResult
 from media_management.telegram.config import AppConfig, ChannelConfig
 from media_management.telegram.state import StateRepository
 from media_management.telegram.telegram_service import TelegramService
@@ -120,7 +120,7 @@ def test_round_robin_alternation_and_calibre_mode(tmp_path, monkeypatch):
     service = TelegramService(config=cfg, log_callback=lambda _: None)
     monkeypatch.setattr(service, "_create_client", lambda: fake_client)
     monkeypatch.setattr(
-        "media_management.telegram.calibre_service.CalibreService.add_to_library", fake_add_to_library
+        "media_management.calibre.service.CalibreService.add_to_library", fake_add_to_library
     )
 
     summary = asyncio.run(

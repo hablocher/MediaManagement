@@ -141,7 +141,10 @@ class HistoryTab(QWidget):
         self._records = list(records)
         self.table.setRowCount(len(records))
         for row, rec in enumerate(records):
-            ch_name = self._channel_names.get(rec.channel_id, str(rec.channel_id))
+            ch_name = self._channel_names.get(rec.channel_id)
+            if not ch_name and rec.details and rec.details.startswith("Canal: "):
+                ch_name = rec.details.split(" | ", 1)[0].removeprefix("Canal: ").strip()
+            ch_name = ch_name or str(rec.channel_id)
             self.table.setItem(row, 0, QTableWidgetItem(ch_name))
 
             id_item = QTableWidgetItem(str(rec.message_id))

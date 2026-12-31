@@ -133,9 +133,9 @@ def test_search_files_across_channels_and_download(tmp_path, monkeypatch):
 
     # Casos extras: lista vazia, espaço insuficiente e mensagem inexistente
     assert asyncio.run(svc.download_search_results([], dest_dir)).downloaded == 0
-    monkeypatch.setattr("media_management.telegram.telegram_service.has_enough_disk_space", lambda *a, **kw: (False, 10))
+    monkeypatch.setattr("media_management.telegram.file_utils.has_enough_disk_space", lambda *a, **kw: (False, 10))
     assert asyncio.run(svc.download_search_results([results[0]], dest_dir)).errors_count == 1
-    monkeypatch.setattr("media_management.telegram.telegram_service.has_enough_disk_space", lambda *a, **kw: (True, 10**9))
+    monkeypatch.setattr("media_management.telegram.file_utils.has_enough_disk_space", lambda *a, **kw: (True, 10**9))
     missing = GlobalSearchResult(-1001, "Canal A", 9999, "", "", "miss.epub", ".epub", 10)
     assert asyncio.run(svc.download_search_results([missing], dest_dir)).errors_count == 1
 

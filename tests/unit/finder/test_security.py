@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_management.finder.security import (
+from media_management.security import (
     is_safe_extension,
     resolve_safe_member_path,
     safe_extract_rar,

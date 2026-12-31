@@ -11,7 +11,7 @@ import threading
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Set
 
-from media_management.telegram.calibre_service import normalize_text
+from media_management.calibre.service import normalize_text
 from media_management.telegram.config import ChannelConfig
 
 _DUPLICATE_RE = re.compile(r"DUPLICADO:\s*'([^']+)'")

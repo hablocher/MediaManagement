@@ -1,6 +1,6 @@
 """Testes para cache de catálogo Calibre, retenção SQLite, env vars e sanitização."""
 
-from media_management.telegram.calibre_service import CalibreService, invalidate_catalog_cache
+from media_management.calibre.service import CalibreService, invalidate_catalog_cache
 from media_management.telegram.config import AppConfig, ConfigRepository
 from media_management.telegram.database import StateDatabase
 

@@ -1,0 +1,86 @@
+name: Documentation
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "README.md"
+      - "docs/**"
+      - "src/**/*.py"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-docs:
+    name: Gerar documentação HTML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Instalar Poetry, dependências e pdoc
+        run: |
+          pip install --upgrade pip poetry pdoc
+          poetry install --no-interaction --only main
+
+      - name: Gerar site de documentação
+        run: |
+          mkdir -p site/api site/docs
+          cp README.md site/docs/README.md
+          cp docs/*.md site/docs/
+          poetry run python -m pdoc --output-dir site/api media_management || true
+          cat > site/index.html << 'EOF'
+          <!doctype html>
+          <html lang="pt-BR">
+          <head><meta charset="utf-8"><title>MediaManagement Docs</title></head>
+          <body style="font-family: Segoe UI, sans-serif; max-width: 720px; margin: 40px auto;">
+            <h1>MediaManagement — Documentação</h1>
+            <ul>
+              <li><a href="api/media_management.html">Referência da API (pdoc)</a></li>
+              <li><a href="docs/README.md">README</a></li>
+              <li><a href="docs/ARQUITETURA.md">Arquitetura</a></li>
+              <li><a href="docs/MIGRACAO.md">Guia de Migração</a></li>
+            </ul>
+          </body>
+          </html>
+          EOF
+
+      - name: Publicar artefato da documentação
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaManagement-docs
+          path: site/
+          retention-days: 30
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload para GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
+
+  deploy:
+    name: Publicar no GitHub Pages
+    needs: build-docs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

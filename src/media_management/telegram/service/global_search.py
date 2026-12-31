@@ -1,0 +1,515 @@
+"""Busca global em canais (messages.searchGlobal) e download por resultados/link."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import threading
+from typing import List, Optional, Sequence, Tuple
+
+from telethon import errors
+from telethon.tl.types import InputMessagesFilterDocument
+
+from media_management.calibre.service import normalize_text
+from media_management.telegram import file_utils
+from media_management.telegram.concurrency import (
+    AdaptiveConcurrencyLimiter,
+    compute_jittered_interval,
+)
+from media_management.telegram.file_utils import format_bytes, sanitize_filename
+from media_management.telegram.state import ImportedRecord
+
+from .models import DownloadSummary, GlobalSearchResult, parse_telegram_message_link
+
+
+def parse_boolean_search(raw_query: str) -> Tuple[str, List[str], List[List[str]]]:
+    """Interpreta consultas com ``AND`` / ``OR`` e parênteses para busca local segura.
+
+    Retorna ``(remote_query, required_tokens, any_groups)``:
+    - ``remote_query``: apenas os termos obrigatórios (enviados em 1 única chamada
+      ``messages.searchGlobal`` ao Telegram, sem penalizar a API).
+    - ``required_tokens``: todos devem existir no nome normalizado do arquivo.
+    - ``any_groups``: cada grupo é uma lista ``OR`` (ao menos 1 termo deve bater).
+    """
+    text = (raw_query or "").strip()
+    if not text:
+        return ("", [], [])
+
+    any_groups: List[List[str]] = []
+
+    def _extract_group(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if re.search(r"\bOR\b", inner, flags=re.IGNORECASE):
+            opts = [normalize_text(p).strip() for p in re.split(r"\bOR\b", inner, flags=re.IGNORECASE)]
+            opts = [o for o in opts if o]
+            if opts:
+                any_groups.append(opts)
+            return " "
+        return f" {inner} "
+
+    # 1. Extrai grupos entre parênteses contendo OR (ex.: "(01 OR 03 OR 04)")
+    remainder = re.sub(r"\(([^()]+)\)", _extract_group, text)
+
+    # 2. Trata OR sem parênteses (ex.: "Especial 01 OR 03 OR 04")
+    required_raw: List[str] = []
+    if re.search(r"\bOR\b", remainder, flags=re.IGNORECASE):
+        tokens_raw = remainder.split()
+        i = 0
+        while i < len(tokens_raw):
+            tok = tokens_raw[i]
+            if tok.upper() == "AND":
+                i += 1
+                continue
+            if i + 2 < len(tokens_raw) and tokens_raw[i + 1].upper() == "OR":
+                group = [normalize_text(tok).strip()]
+                while i + 2 < len(tokens_raw) and tokens_raw[i + 1].upper() == "OR":
+                    group.append(normalize_text(tokens_raw[i + 2]).strip())
+                    i += 2
+                group = [g for g in group if g]
+                if group:
+                    any_groups.append(group)
+            elif tok.upper() != "OR":
+                required_raw.append(tok)
+            i += 1
+    else:
+        required_raw = [t for t in remainder.split() if t.upper() != "AND"]
+
+    remote_query = " ".join(required_raw).strip()
+    required_tokens = [t for t in normalize_text(remote_query).split() if t]
+
+    # Se não houver termo obrigatório, usa o primeiro termo do primeiro grupo OR
+    if not remote_query and any_groups:
+        remote_query = any_groups[0][0]
+
+    return (remote_query, required_tokens, any_groups)
+
+
+def _token_matches(token: str, fname_norm: str) -> bool:
+    """Usa borda de palavra para tokens curtos/numéricos (ex.: '01' não bate em '2014')."""
+    if token.isdigit() or len(token) <= 2:
+        return bool(re.search(rf"(?<!\d){re.escape(token)}(?!\d)", fname_norm))
+    return token in fname_norm
+
+
+def matches_boolean_query(
+    filename: str,
+    required_tokens: List[str],
+    any_groups: List[List[str]],
+) -> bool:
+    """Avalia localmente os operadores AND/OR no nome do arquivo."""
+    fname_norm = normalize_text(filename)
+    if required_tokens and not all(_token_matches(tok, fname_norm) for tok in required_tokens):
+        return False
+    for group in any_groups:
+        if not any(_token_matches(opt, fname_norm) for opt in group):
+            return False
+    return True
+
+
+class GlobalSearchMixin:
+    async def search_files_across_channels(
+        self,
+        query: str,
+        limit_per_channel: int = 100,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> List[GlobalSearchResult]:
+        """Busca arquivos em todos os canais usando messages.searchGlobal (entity=None).
+
+        Suporta operadores locais ``AND`` / ``OR`` (ex.: ``"Especial (01 OR 03)"``),
+        enviando ao Telegram apenas os termos obrigatórios em 1 única chamada.
+        """
+        clean_query = (query or "").strip()
+        if not clean_query:
+            return []
+
+        remote_query, required_tokens, any_groups = parse_boolean_search(clean_query)
+        if not remote_query:
+            return []
+        results: List[GlobalSearchResult] = []
+        limit = max(1, int(limit_per_channel))
+
+        if any_groups:
+            self._emit(
+                f"[BUSCA GLOBAL] Pesquisando '{remote_query}' no Telegram + filtro AND/OR local "
+                f"'{clean_query}' (limite: {limit} resultado(s))..."
+            )
+        else:
+            self._emit(
+                f"[BUSCA GLOBAL] Pesquisando '{remote_query}' via searchGlobal "
+                f"(limite: {limit} resultado(s))..."
+            )
+        client = self._create_client()
+        try:
+            await client.start()
+            for attempt in range(2):
+                try:
+                    seen_count = 0
+                    async for message in client.iter_messages(
+                        None,
+                        search=remote_query,
+                        filter=InputMessagesFilterDocument(),
+                        limit=limit,
+                    ):
+                        if cancel_event and cancel_event.is_set():
+                            self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
+                            break
+                        seen_count += 1
+                        if seen_count % 25 == 0:
+                            self._emit_progress(
+                                seen_count,
+                                limit,
+                                f"Processando resultados ({len(results)} encontrado(s))...",
+                            )
+
+                        # Mantém apenas canais e grupos (ignora conversas privadas)
+                        is_ch_or_grp = bool(
+                            getattr(message, "is_channel", False)
+                            or getattr(message, "is_group", False)
+                        )
+                        if not is_ch_or_grp:
+                            continue
+
+                        doc_info = self._extract_document_info(message)
+                        if not doc_info:
+                            continue
+                        filename, ext, file_size = doc_info
+                        if not filename:
+                            continue
+                        caption = str(
+                            getattr(message, "message", None)
+                            or getattr(message, "text", None)
+                            or ""
+                        )
+                        if not matches_boolean_query(
+                            f"{filename} {caption}", required_tokens, any_groups
+                        ):
+                            continue
+
+                        chat = getattr(message, "chat", None)
+                        ch_id = int(
+                            getattr(message, "chat_id", None)
+                            or getattr(chat, "id", 0)
+                            or 0
+                        )
+                        ch_name = str(
+                            getattr(chat, "title", None)
+                            or getattr(chat, "name", None)
+                            or ch_id
+                        )
+                        date_local, date_iso = self._format_local_date(
+                            getattr(message, "date", None)
+                        )
+                        results.append(
+                            GlobalSearchResult(
+                                channel_id=ch_id,
+                                channel_name=ch_name,
+                                message_id=int(message.id),
+                                date_local=date_local,
+                                date_iso=date_iso,
+                                filename=filename,
+                                ext=ext,
+                                file_size=file_size,
+                            )
+                        )
+                    break
+                except errors.FloodWaitError as exc:
+                    if exc.seconds <= 30 and attempt == 0:
+                        wait_s = exc.seconds + 2
+                        self._emit(
+                            f"[BUSCA GLOBAL] FloodWait ({exc.seconds}s) — "
+                            f"aguardando {wait_s}s e tentando novamente..."
+                        )
+                        await self._cancellable_sleep(wait_s, cancel_event)
+                        if cancel_event and cancel_event.is_set():
+                            break
+                        continue
+                    self._emit(
+                        f"[BUSCA GLOBAL] FloodWait prolongado ({exc.seconds}s) — "
+                        "busca interrompida para proteger a conta."
+                    )
+                    break
+
+            # Enriquece resultados com status local do SQLite (sem RPC extra)
+            ids_by_ch: dict[int, list[int]] = {}
+            for item in results:
+                ids_by_ch.setdefault(item.channel_id, []).append(item.message_id)
+            for ch_id, ch_ids in ids_by_ch.items():
+                known = self.state.db.get_imported_by_ids(ch_ids, channel_id=ch_id)
+                for item in results:
+                    if item.channel_id == ch_id and item.message_id in known:
+                        item.local_status = known[item.message_id].status
+
+            self._emit(
+                f"[BUSCA GLOBAL] Concluída! {len(results)} arquivo(s) encontrado(s)."
+            )
+            return results
+        except asyncio.CancelledError:
+            self._emit("[BUSCA GLOBAL] Interrompida imediatamente pelo usuário.")
+            return results
+        finally:
+            await self._safe_disconnect(client)
+
+    async def download_search_results(
+        self,
+        results: Sequence[GlobalSearchResult],
+        dest_dir: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> DownloadSummary:
+        """Baixa os resultados selecionados da busca global para dest_dir."""
+        summary = DownloadSummary()
+        items = list(results)
+        if not items:
+            self._emit("[BUSCA GLOBAL] Nenhum arquivo selecionado para download.")
+            return summary
+
+        os.makedirs(dest_dir, exist_ok=True)
+        total = len(items)
+        max_concurrent = max(1, int(self.config.max_concurrent_downloads))
+        base_interval = max(0, int(self.config.global_download_interval))
+        jitter_pct = max(0, min(90, int(self.config.interval_jitter_percent)))
+        limiter = AdaptiveConcurrencyLimiter(initial_limit=max_concurrent)
+        active_tasks: set[asyncio.Task] = set()
+        global_cooldown_until = 0.0
+        last_download_at: Optional[float] = None
+
+        self._emit(
+            f"[BUSCA GLOBAL] Iniciando {total} download(s) | Simultâneos: {max_concurrent} "
+            f"(auto-reduz p/ 1 em FloodWait) | Intervalo: {base_interval}s (±{jitter_pct}%)..."
+        )
+        client = self._create_client()
+        entity_cache: dict[int, object] = {}
+        prefetched: dict[tuple[int, int], object] = {}
+        try:
+            await client.start()
+
+            # Pré-busca mensagens em lotes por canal (até 100 IDs por RPC)
+            ids_by_ch: dict[int, list[int]] = {}
+            for item in items:
+                ids_by_ch.setdefault(item.channel_id, []).append(item.message_id)
+            for ch_id, ch_ids in ids_by_ch.items():
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    break
+                entity = await client.get_entity(ch_id)
+                entity_cache[ch_id] = entity
+                unique_ids = sorted(set(ch_ids))
+                for start in range(0, len(unique_ids), 100):
+                    chunk = unique_ids[start : start + 100]
+                    batch = await client.get_messages(entity, ids=chunk)
+                    if isinstance(batch, list):
+                        for msg in batch:
+                            if msg is not None and hasattr(msg, "id"):
+                                prefetched[(ch_id, int(msg.id))] = msg
+                    elif batch is not None and hasattr(batch, "id"):
+                        prefetched[(ch_id, int(batch.id))] = batch
+
+            async def _download_one(
+                idx_num: int,
+                sr_item: GlobalSearchResult,
+                msg_obj,
+                safe_name_str: str,
+                target_p: str,
+                part_p: str,
+            ) -> None:
+                nonlocal global_cooldown_until, last_download_at
+                try:
+                    self._emit(
+                        f"[{sr_item.channel_name}] ({idx_num}/{total}) Baixando '{safe_name_str}' "
+                        f"(ativos: {limiter.active}/{limiter.current_limit})..."
+                    )
+                    progress_cb = self._make_download_progress_cb(
+                        f"[{sr_item.channel_name}] {idx_num}/{total} {safe_name_str}"
+                    )
+                    cooldown_state = {"until": global_cooldown_until}
+                    path = await self._download_media_atomic(
+                        message=msg_obj,
+                        target_path=target_p,
+                        part_path=part_p,
+                        expected_size=sr_item.file_size,
+                        progress_cb=progress_cb,
+                        log_prefix=f"[{sr_item.channel_name}]",
+                        summary=summary,
+                        cancel_event=cancel_event,
+                        limiter=limiter,
+                        cooldown_state=cooldown_state,
+                    )
+                    global_cooldown_until = max(
+                        global_cooldown_until, cooldown_state["until"]
+                    )
+                    if "last_download_at" in cooldown_state:
+                        last_download_at = cooldown_state["last_download_at"]
+
+                    if summary.cancelled:
+                        return
+                    if path:
+                        summary.downloaded += 1
+                        summary.last_downloaded_id = sr_item.message_id
+                        actual_size = sr_item.file_size or (
+                            os.path.getsize(path) if os.path.exists(path) else 0
+                        )
+                        if sr_item.channel_name and sr_item.channel_id:
+                            self.state.db.set_state(
+                                f"channel_name_{sr_item.channel_id}",
+                                str(sr_item.channel_name),
+                            )
+                        self.state.log_imported_record(
+                            ImportedRecord(
+                                channel_id=sr_item.channel_id,
+                                message_id=sr_item.message_id,
+                                filename=safe_name_str,
+                                file_size=actual_size,
+                                message_date=sr_item.date_iso,
+                                status="downloaded_only",
+                                details=f"Canal: {sr_item.channel_name} | Salvo em {path}",
+                                ext=sr_item.ext,
+                                source="global_search",
+                            )
+                        )
+                        self._emit(f"[{sr_item.channel_name}] Salvo em '{path}'.")
+                    else:
+                        summary.errors_count += 1
+                        self._emit(
+                            f"[{sr_item.channel_name}] [ERRO] Falha ao baixar '{safe_name_str}'."
+                        )
+                finally:
+                    await limiter.release()
+
+            for idx, item in enumerate(items, start=1):
+                if cancel_event and cancel_event.is_set():
+                    summary.cancelled = True
+                    self._emit("[BUSCA GLOBAL] Download cancelado pelo usuário.")
+                    break
+                summary.total_seen += 1
+                safe_name = sanitize_filename(
+                    item.filename, fallback=f"msg_{item.message_id}{item.ext}"
+                )
+                ok_space, free_bytes = file_utils.has_enough_disk_space(dest_dir, item.file_size)
+                if not ok_space:
+                    self._emit(
+                        f"[{item.channel_name}] [ESPAÇO INSUFICIENTE] '{safe_name}': "
+                        f"precisa {format_bytes(item.file_size)}, livre {format_bytes(free_bytes)}."
+                    )
+                    summary.errors_count += 1
+                    continue
+
+                message = prefetched.get((item.channel_id, item.message_id))
+                if not message:
+                    self._emit(
+                        f"[{item.channel_name}] [AVISO] Mensagem ID {item.message_id} não encontrada."
+                    )
+                    summary.errors_count += 1
+                    continue
+
+                await limiter.acquire()
+                if cancel_event and cancel_event.is_set():
+                    await limiter.release()
+                    summary.cancelled = True
+                    break
+
+                if last_download_at is not None and base_interval > 0:
+                    wait_s = compute_jittered_interval(base_interval, jitter_pct)
+                    elapsed = asyncio.get_running_loop().time() - last_download_at
+                    remaining = wait_s - elapsed
+                    if remaining > 0:
+                        await self._cancellable_sleep(remaining, cancel_event)
+                        if cancel_event and cancel_event.is_set():
+                            await limiter.release()
+                            summary.cancelled = True
+                            break
+
+                target_path = os.path.join(dest_dir, safe_name)
+                part_path = f"{target_path}.part"
+                for p in (part_path, target_path):
+                    if os.path.exists(p):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
+
+                task = asyncio.create_task(
+                    _download_one(idx, item, message, safe_name, target_path, part_path)
+                )
+                active_tasks.add(task)
+                task.add_done_callback(active_tasks.discard)
+
+            if active_tasks:
+                if summary.cancelled:
+                    for t in list(active_tasks):
+                        t.cancel()
+                await asyncio.gather(*list(active_tasks), return_exceptions=True)
+
+            self._emit(
+                f"[BUSCA GLOBAL] Download finalizado! Selecionados: {total} | "
+                f"Baixados: {summary.downloaded} | Erros: {summary.errors_count}"
+            )
+        except asyncio.CancelledError:
+            summary.cancelled = True
+            for t in list(active_tasks):
+                t.cancel()
+            if active_tasks:
+                await asyncio.gather(*list(active_tasks), return_exceptions=True)
+            self._emit("[BUSCA GLOBAL] Download interrompido imediatamente.")
+        except Exception as exc:
+            self._emit(f"[BUSCA GLOBAL] Erro no download: {exc}")
+            summary.errors_count += 1
+        finally:
+            await self._safe_disconnect(client)
+
+        return summary
+
+    async def download_by_link(
+        self,
+        url: str,
+        dest_dir: str,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> DownloadSummary:
+        """Baixa um único arquivo a partir de um link t.me/c/<id>/<msg_id> ou t.me/<user>/<msg_id>."""
+        parsed = parse_telegram_message_link(url)
+        if parsed is None:
+            self._emit(f"[LINK] URL inválida: '{url}'")
+            return DownloadSummary(errors_count=1)
+
+        peer, msg_id = parsed
+        self._emit(f"[LINK] Buscando mensagem ID {msg_id} em {peer}...")
+        client = self._create_client()
+        try:
+            await client.start()
+            entity = await client.get_entity(peer)
+            message = await client.get_messages(entity, ids=msg_id)
+            if not message:
+                self._emit(f"[LINK] Mensagem ID {msg_id} não encontrada.")
+                return DownloadSummary(errors_count=1)
+            doc_info = self._extract_document_info(message)
+            if not doc_info:
+                self._emit(f"[LINK] Mensagem ID {msg_id} não possui arquivo/documento.")
+                return DownloadSummary(ignored=1)
+            filename, ext, file_size = doc_info
+            ch_id = int(getattr(entity, "id", 0) or (peer if isinstance(peer, int) else 0))
+            if ch_id > 0 and not str(ch_id).startswith("-100"):
+                ch_id = int(f"-100{ch_id}")
+            ch_name = str(getattr(entity, "title", None) or peer)
+            date_local, date_iso = self._format_local_date(getattr(message, "date", None))
+            item = GlobalSearchResult(
+                channel_id=ch_id,
+                channel_name=ch_name,
+                message_id=int(msg_id),
+                date_local=date_local,
+                date_iso=date_iso,
+                filename=filename or f"msg_{msg_id}{ext}",
+                ext=ext,
+                file_size=file_size,
+            )
+        except asyncio.CancelledError:
+            return DownloadSummary(cancelled=True)
+        except Exception as exc:
+            self._emit(f"[LINK] Erro ao buscar mensagem: {exc}")
+            return DownloadSummary(errors_count=1)
+        finally:
+            await self._safe_disconnect(client)
+
+        return await self.download_search_results(
+            [item], dest_dir=dest_dir, cancel_event=cancel_event
+        )
+
+__all__ = ["GlobalSearchMixin"]

@@ -10,6 +10,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -32,10 +33,11 @@ from media_management.paths import get_default_config_ini_path, get_default_db_p
 from media_management.plugins import PluginManager
 from media_management.plugins.builtin import CalibreImporterPlugin, SmartOrganizerPlugin
 from media_management.ui.calibre_tab import CalibreTab
-from media_management.ui.finder_tabs import FinderLibraryTab, FinderPickerTab
+from media_management.ui.finder_tabs import FinderPickerTab
 from media_management.ui.plugins_tab import PluginsTab
+from media_management.ui.suggestion_tab import SuggestionTab
 from media_management.ui.telegram_tabs.main_window import MainWindow as TelegramMainWindow
-from media_management.ui.theme import get_stylesheet
+from media_management.ui.theme import get_theme_stylesheet, list_themes
 from media_management.ui.unified_settings_dialog import UnifiedSettingsDialog
 
 
@@ -56,11 +58,15 @@ class MediaManagementWindow(QMainWindow):
         resolved_ini = Path(config_ini_path) if config_ini_path else get_default_config_ini_path()
 
         self.unified_db = UnifiedDatabase(resolved_db)
-        saved_dark = self.unified_db.finder.get_setting("ui_dark_theme", True)
-        self._is_dark_theme = bool(saved_dark)
+        saved_theme = str(self.unified_db.finder.get_setting("ui_theme", "") or "")
+        if not saved_theme:
+            saved_dark = bool(self.unified_db.finder.get_setting("ui_dark_theme", True))
+            saved_theme = "dark" if saved_dark else "light"
+        self._theme_id = saved_theme
+        self._is_dark_theme = saved_theme == "dark"
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(get_stylesheet(dark=self._is_dark_theme))
+            app.setStyleSheet(get_theme_stylesheet(self._theme_id))
         saved_w = int(self.unified_db.finder.get_setting("ui_window_width", 1380) or 1380)
         saved_h = int(self.unified_db.finder.get_setting("ui_window_height", 860) or 860)
         self.resize(max(960, saved_w), max(640, saved_h))
@@ -82,8 +88,11 @@ class MediaManagementWindow(QMainWindow):
         # Executáveis do Calibre são gerenciados exclusivamente na aba dedicada 'Calibre'
         if hasattr(self.telegram_window.settings_tab, "cal_group"):
             self.telegram_window.settings_tab.cal_group.setVisible(False)
-        self.picker_tab = FinderPickerTab(self.unified_db, self.finder_config, parent=self.stack if hasattr(self, "stack") else None)
-        self.library_tab = FinderLibraryTab(self.unified_db)
+        self.picker_tab = FinderPickerTab(self.unified_db, self.finder_config)
+        self.suggestion_tab = SuggestionTab(
+            db=self.unified_db,
+            get_telegram_config=lambda: self.telegram_window.config,
+        )
         self.plugins_tab = PluginsTab(self.plugin_manager)
         self.calibre_tab = CalibreTab(
             db=self.unified_db,
@@ -91,7 +100,7 @@ class MediaManagementWindow(QMainWindow):
             on_pick_random_book=self._pick_calibre_from_tab,
             on_open_calibre_plugin=lambda: self._navigate_to(4),
         )
-        for page in (self.picker_tab, self.library_tab, self.plugins_tab, self.calibre_tab):
+        for page in (self.picker_tab, self.suggestion_tab, self.plugins_tab, self.calibre_tab):
             page.setAutoFillBackground(True)
 
         # Shell: barra lateral + pilha de páginas (sem abas aninhadas)
@@ -101,8 +110,8 @@ class MediaManagementWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         self.stack = QStackedWidget()
-        self.stack.addWidget(self.picker_tab)       # 0: Media Finder
-        self.stack.addWidget(self.library_tab)      # 1: Biblioteca
+        self.stack.addWidget(self.picker_tab)       # 0: Media Finder (inclui Busca Rápida unificada)
+        self.stack.addWidget(self.suggestion_tab)   # 1: Sugestão Telegram
         self.stack.addWidget(self.telegram_window)  # 2: Telegram
         self.stack.addWidget(self.calibre_tab)      # 3: Calibre
         self.stack.addWidget(self.plugins_tab)      # 4: Plugins
@@ -124,8 +133,11 @@ class MediaManagementWindow(QMainWindow):
         )
         self.telegram_window.download_completed.connect(self._on_telegram_download_completed)
         self.picker_tab.search_in_telegram_requested.connect(self._on_search_in_telegram)
+        self.plugins_tab.search_in_telegram_requested.connect(self._on_search_in_telegram)
         self.picker_tab.status_changed.connect(self._on_finder_status_changed)
-        self.library_tab.open_in_finder_requested.connect(self._on_open_in_finder)
+        self.suggestion_tab.download_requested.connect(
+            self._on_suggestion_download_requested
+        )
 
         # Atalho Esc para sair com confirmação quando houver download ativo
         self._esc_shortcut = QShortcut(QKeySequence("Esc"), self)
@@ -156,7 +168,7 @@ class MediaManagementWindow(QMainWindow):
         self._nav_buttons: List[QPushButton] = []
         nav_items = [
             ("Media Finder", 0),
-            ("Biblioteca", 1),
+            ("Sugestão Telegram", 1),
             ("Telegram", 2),
             ("Calibre", 3),
             ("Plugins", 4),
@@ -172,14 +184,22 @@ class MediaManagementWindow(QMainWindow):
 
         layout.addStretch()
 
-        self.btn_theme_side = QPushButton("Alternar Tema")
-        self.btn_theme_side.clicked.connect(self.toggle_theme)
+        theme_lbl = QLabel("Tema:")
+        theme_lbl.setObjectName("brandSubtitle")
+        self.theme_combo = QComboBox()
+        for tid, tlabel in list_themes():
+            self.theme_combo.addItem(tlabel, tid)
+        cur_idx = self.theme_combo.findData(self._theme_id)
+        if cur_idx >= 0:
+            self.theme_combo.setCurrentIndex(cur_idx)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         btn_settings_side = QPushButton("Configurações")
         btn_settings_side.clicked.connect(self._open_unified_settings)
         btn_exit_side = QPushButton("Sair (Esc)")
         btn_exit_side.setObjectName("dangerButton")
         btn_exit_side.clicked.connect(self.request_exit)
-        layout.addWidget(self.btn_theme_side)
+        layout.addWidget(theme_lbl)
+        layout.addWidget(self.theme_combo)
         layout.addWidget(btn_settings_side)
         layout.addWidget(btn_exit_side)
         return sidebar
@@ -193,7 +213,7 @@ class MediaManagementWindow(QMainWindow):
             if w is not None:
                 w.setVisible(i == index)
         if index == 1:
-            self.library_tab.refresh_all()
+            self.suggestion_tab._update_pool_stats()
         elif index == 3:
             self.calibre_tab.load_settings()
         elif index == 4:
@@ -228,47 +248,97 @@ class MediaManagementWindow(QMainWindow):
         status.addWidget(self.tg_status_label, stretch=1)
         status.addWidget(self.finder_status_label, stretch=1)
 
-    def toggle_theme(self) -> None:
-        """Alterna o tema global (escuro / claro) para todo o aplicativo."""
+    def _on_theme_changed(self) -> None:
+        theme_id = str(self.theme_combo.currentData() or "dark")
+        self.apply_theme(theme_id)
+
+    def apply_theme(self, theme_id: str) -> None:
+        """Aplica e persiste o tema escolhido para todo o aplicativo."""
         app = QApplication.instance()
         if app is None:
             return
-        self._is_dark_theme = not self._is_dark_theme
+        self._theme_id = theme_id
+        self._is_dark_theme = theme_id == "dark"
+        self.unified_db.finder.set_setting("ui_theme", theme_id)
         self.unified_db.finder.set_setting("ui_dark_theme", self._is_dark_theme)
-        app.setStyleSheet(get_stylesheet(dark=self._is_dark_theme))
+        app.setStyleSheet(get_theme_stylesheet(theme_id))
         self.picker_tab.set_dark_theme_flag(self._is_dark_theme)
+
+    def toggle_theme(self) -> None:
+        """Alterna ciclicamente entre os temas disponíveis."""
+        ids = [tid for tid, _ in list_themes()]
+        nxt = ids[(ids.index(self._theme_id) + 1) % len(ids)] if self._theme_id in ids else "dark"
+        idx = self.theme_combo.findData(nxt)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        else:
+            self.apply_theme(nxt)
+
+    def _on_suggestion_download_requested(self, item) -> None:
+        """Leva a sugestão sorteada para a aba Telegram e inicia o download."""
+        self._navigate_to(2)
+        dest_dir = str(
+            getattr(self.telegram_window.search_tab, "dest_dir_edit", None).text()
+            if hasattr(self.telegram_window.search_tab, "dest_dir_edit")
+            else ""
+        ).strip()
+        if dest_dir and hasattr(self.telegram_window, "_start_search_download"):
+            self.telegram_window._start_search_download([item], dest_dir)
+        else:
+            self.telegram_window.prefill_global_search(item.filename)
+            self.tg_status_label.setText(
+                f"Telegram: sugestão '{item.filename}' carregada na busca (defina a pasta destino)."
+            )
 
     def _on_telegram_download_completed(self, summary) -> None:
         """Indexa novos arquivos no FTS5 e atualiza a Biblioteca sem alterar as pastas do Finder."""
         indexed = 0
+        processed_paths: set[str] = set()
         try:
+            search_dir = ""
+            if hasattr(self.telegram_window.search_tab, "dest_dir_edit"):
+                search_dir = str(self.telegram_window.search_tab.dest_dir_edit.text() or "").strip()
+
             state_repo = self.telegram_window._make_state_repo()
+            candidate_dirs: list[tuple[Optional[int], str, str]] = []
+            if search_dir:
+                candidate_dirs.append((None, "Busca Global", search_dir))
             for ch in state_repo.list_channels():
                 ch_dir = str(getattr(ch, "download_path", "") or "").strip()
                 if ch_dir:
+                    candidate_dirs.append((ch.channel_id, ch.name or "", ch_dir))
+
+            for ch_id, ch_name, target_dir in candidate_dirs:
+                if ch_id is None:
+                    rows = self.unified_db.finder._conn.execute(
+                        "SELECT filename FROM imported_files ORDER BY processed_at DESC LIMIT 20"
+                    ).fetchall()
+                else:
                     rows = self.unified_db.finder._conn.execute(
                         """
                         SELECT filename FROM imported_files
                         WHERE channel_id = ?
                         ORDER BY processed_at DESC LIMIT 20
                         """,
-                        (ch.channel_id,),
+                        (ch_id,),
                     ).fetchall()
-                    for row in rows:
-                        candidate = Path(ch_dir) / str(row["filename"])
-                        if candidate.exists():
-                            index_file_in_finder(self.unified_db, candidate)
-                            indexed += 1
-                            self.plugin_manager.process_file(
-                                candidate,
-                                channel_id=ch.channel_id,
-                                channel_name=ch.name or "",
-                                log=self.picker_tab._append_log,
-                            )
+                for row in rows:
+                    candidate = Path(target_dir) / str(row["filename"])
+                    key = str(candidate).lower()
+                    if candidate.exists() and key not in processed_paths:
+                        processed_paths.add(key)
+                        index_file_in_finder(self.unified_db, candidate)
+                        indexed += 1
+                        self.plugin_manager.process_file(
+                            candidate,
+                            channel_id=ch_id,
+                            channel_name=ch_name,
+                            log=self.picker_tab._append_log,
+                        )
         except Exception:
             pass
 
-        self.library_tab.refresh_all()
+        self.picker_tab.search_panel.refresh()
         self.plugins_tab.refresh_all()
         downloaded = int(getattr(summary, "downloaded", 0) or 0)
         imported = int(getattr(summary, "imported", 0) or 0)
@@ -327,7 +397,7 @@ def main() -> int:
     """Ponto de entrada da interface gráfica PyQt6."""
     app = QApplication(sys.argv)
     app.setApplicationName("MediaManagement")
-    app.setStyleSheet(get_stylesheet(dark=True))
+    app.setStyleSheet(get_theme_stylesheet("dark"))
     window = MediaManagementWindow()
     window.show()
     return app.exec()

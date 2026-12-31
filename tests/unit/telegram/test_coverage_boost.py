@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QSystemTrayIcon
 
-from media_management.telegram.calibre_service import CalibreImportResult
+from media_management.calibre.service import CalibreImportResult
 from media_management.telegram.config import AppConfig, ChannelConfig, ConfigRepository
 from media_management.telegram.database import StateDatabase
 from media_management.telegram.telegram_service import DownloadSummary, TelegramService
@@ -354,7 +354,7 @@ def test_channels_tab_dialogs_and_telegram_error_branches(tmp_path, monkeypatch)
     # Extra TelegramService error branches (espaco insuficiente + cancel)
     svc = TelegramService(cfg, log_callback=lambda _: None)
     monkeypatch.setattr(
-        "media_management.telegram.telegram_service.has_enough_disk_space", lambda *a, **kw: (False, 10)
+        "media_management.telegram.file_utils.has_enough_disk_space", lambda *a, **kw: (False, 10)
     )
     s = DownloadSummary()
     fake_msg = SimpleNamespace(id=5, date=None)
@@ -363,7 +363,7 @@ def test_channels_tab_dialogs_and_telegram_error_branches(tmp_path, monkeypatch)
 
     # Round-Robin: canal vazio, canal com erro de entidade, ignorado e espaço insuficiente
     monkeypatch.setattr(
-        "media_management.telegram.telegram_service.has_enough_disk_space", lambda *a, **kw: (True, 10**9)
+        "media_management.telegram.file_utils.has_enough_disk_space", lambda *a, **kw: (True, 10**9)
     )
     assert asyncio.run(svc.download_channels_round_robin([])).downloaded == 0
 
