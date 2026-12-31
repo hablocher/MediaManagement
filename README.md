@@ -14,37 +14,49 @@ Seleção aleatória ou sequencial inteligente de arquivos locais e compactados 
 ![Media Finder](docs/screenshots/media_finder.png)
 
 ### Sugestão Telegram
-Descoberta aleatória de quadrinhos, livros e filmes usando a busca global oficial do Telegram (`messages.searchGlobal`) com pool local salvo no SQLite (`suggestion_pool`) para sortear sem penalizar a API.
+Descoberta aleatória e pesquisa local de quadrinhos, livros e filmes usando a busca global oficial do Telegram (`messages.searchGlobal`) com pool persistente em SQLite **FTS5** (`suggestion_pool` / `suggestion_pool_fts`):
+
+- **Configuração própria:** seletor de quantidade (`50`, `100`, `250`, `500`, `1000` ou **`Tudo`**), filtro opcional por faixa de datas (`De:` / `Até:` usando `offset_date` nativo com parada antecipada) e controle exclusivo do botão **`Parar`** (enquanto atualiza o pool, apenas `Parar` permanece ativo).
+- **Prévia estilo Telegram:** ao sortear ou selecionar um item, carrega em **1 única chamada RPC** o post do arquivo e até 2 posts anteriores, exibindo capa (em memória), texto formatado (`@menções` e `#hashtags`), visualizações, data e bolha do arquivo.
+- **Busca local no pool:** botão **`Buscar no Pool`** exibe sob demanda uma tabela ordenável (FTS5 em nome, canal e legenda).
+- **Verificação automática de posse:** indica localmente (sem chamadas extras ao Telegram) se o item sorteado já existe na biblioteca padrão configurada (**Calibre**, **YAC Library** ou **Filmes**).
+- **Fluxo unificado de download:** ao baixar, segue o mesmo fluxo de **Buscar em Canais**, exibindo progresso em tempo real na barra global do rodapé.
 
 ![Sugestão Telegram](docs/screenshots/suggestion.png)
 
 ### Telegram
-Download incremental multicanal com agendador Round-Robin anti-flood, varredura por período, busca global com operadores booleanos (`AND` / `OR`), gerenciamento de canais e histórico detalhado com nome do canal.
+Download incremental multicanal com agendador Round-Robin anti-flood, varredura por período, busca global com operadores booleanos (`AND` / `OR`), gerenciamento de canais, histórico detalhado com nome do canal e execução de pós-download em background (`QThread`).
 
 ![Telegram](docs/screenshots/telegram.png)
 
-### Calibre
-Gerenciamento de múltiplas bibliotecas Calibre, configuração dos executáveis `calibredb` e `ebook-meta` e sorteio aleatório somente leitura de ebooks (`metadata.db`) com exibição de capa (`cover.jpg`).
+### Bibliotecas (Calibre, YAC Library e Filmes)
+Gerenciamento de múltiplas bibliotecas com definição de biblioteca padrão para:
 
-![Calibre](docs/screenshots/calibre.png)
+- **Calibre** (`metadata.db`, executáveis `calibredb` e `ebook-meta`, sorteio aleatório somente leitura com capa `cover.jpg`).
+- **YAC Library / Quadrinhos** (`.yacreaderlibrary/library.ydb` ou índice local).
+- **Filmes** (pasta padrão verificada via índice local).
+
+![Bibliotecas](docs/screenshots/calibre.png)
 
 ### Plugins Pós-Download e Edições Faltantes
-Pipeline extensível de plugins encadeados por prioridade, com suporte a execução automática após downloads e execução manual em arquivo ou pasta:
+Pipeline extensível de plugins encadeados por prioridade, com execução automática em background após downloads (`downloaded > 0`) e execução manual em arquivo ou pasta:
 
 - **Importador Calibre (`calibre_importer`, p=10):** importa ebooks baixados para a biblioteca Calibre configurada.
-- **Organizador Inteligente (`smart_organizer`, p=20):** analisa a estrutura de pastas de destino (3 camadas: correspondência determinística de séries existentes, heurística de nomes e fallback opcional por IA via Gemini API) para mover quadrinhos e filmes.
-- **Renomeador de Quadrinhos (`comic_renamer`, p=30):** padroniza nomes no formato `[L_]<Nome da Série> #<NNN> (<Ano>).<ext>` (suportando decimais como `#016.5`, preservando `L_` e extensão original, removendo tags de scan/duplicatas e sem sobrescrever arquivos existentes).
+- **Organizador Inteligente (`smart_organizer`, p=20):** analisa a estrutura de pastas de destino (3 camadas: correspondência determinística de séries existentes, heurística de nomes e fallback opcional por IA) para mover quadrinhos e filmes.
+- **Renomeador de Quadrinhos (`comic_renamer`, p=30):** padroniza nomes no formato `[L_]<Nome da Série> #<NNN> (<Ano>).<ext>` (suportando decimais como `#016.5`, preservando `L_` e extensão original, evitando falsos positivos com anos ou algarismos romanos, removendo tags de scan/duplicatas e sem sobrescrever arquivos existentes).
 - **Edições Faltantes:** analisa a coleção local para identificar números ausentes e preencher buscas no Telegram.
 
-> Todos os plugins destrutivos iniciam em modo *dry-run* (`simulate`) e registram ações em `plugin_actions_log` com suporte a **Desfazer** e **Triagem Manual**.
+> Plugins destrutivos iniciam em modo *dry-run* (`simulate`) e registram ações em `plugin_actions_log` com suporte a **Desfazer** e **Triagem Manual**.
 
 ![Plugins](docs/screenshots/plugins.png)
 
 ---
 
-## Temas
+## Temas e Logs
 
-A interface suporta temas selecionáveis diretamente na barra lateral (persistidos no SQLite), incluindo opções escuras, claras, pastéis e intermediárias (como **Escuro**, **Claro**, **Pastel Pêssego**, **Ardósia Suave**, **Sépia / Areia** e **Nord Suave**).
+- **Temas:** opções escuras, claras, pastéis e intermediárias selecionáveis na barra lateral e persistidas no SQLite (com detecção automática de luminância para contraste de texto e botões desabilitados).
+- **Progresso global:** barra de progresso integrada ao rodapé, visível em qualquer página da barra lateral.
+- **Logs rotativos:** registro automático em `logs/media_management.log` (`5 MB × 3` backups), incluindo progresso periódico de downloads grandes.
 
 ## Requisitos
 
@@ -68,9 +80,9 @@ poetry install
    - **Recomendado:** defina as variáveis de ambiente `TELEGRAM_API_ID` e `TELEGRAM_API_HASH`.
    - Alternativamente, preencha `api_id` e `api_hash` na seção `[telegram]` do `config.ini` (use `api_id = 0` enquanto não preencher suas credenciais).
 3. *(Opcional)* Defina `TMDB_API_KEY` para busca automática de capas de filmes e séries.
-4. Todas as demais configurações (agendador, busca, bibliotecas Calibre, pastas do Finder, temas e plugins) são gerenciadas pela própria interface gráfica e salvas no banco `media_management.db`.
+4. Todas as demais configurações (agendador, busca, bibliotecas padrão, pastas do Finder, temas e plugins) são gerenciadas pela interface gráfica e salvas no banco `media_management.db`.
 
-> **Segurança:** nunca versione `config.ini`, `*.session`, `*.db*` ou chaves de API. Todos já estão listados em [.gitignore](.gitignore).
+> **Segurança:** nunca versione `config.ini`, `*.session`, `*.db*`, `*.log` ou chaves de API. Todos já estão listados em [.gitignore](.gitignore).
 
 ### Seções de `config.ini`
 
@@ -140,17 +152,18 @@ MediaManagement/
 │   ├── cli.py                       # CLI (gui, pick)
 │   ├── config.py                    # Fábricas de configuração unificadas
 │   ├── database.py                  # UnifiedDatabase (SQLite em modo WAL)
-│   ├── migrations.py                # Migrações versionadas de schema (v1–v3)
+│   ├── logging_setup.py             # Logging rotativo em arquivo
+│   ├── migrations.py                # Migrações versionadas de schema (v1–v5)
 │   ├── paths.py                     # Resolução centralizada de caminhos (dev/PyInstaller)
 │   ├── security.py                  # Proteções contra Zip Slip e limites de extração
 │   ├── calibre/                     # Integração Calibre (service, picker somente leitura)
-│   ├── finder/                      # Seleção, prévia, FTS5, faltantes e cache em memória/SQLite
+│   ├── finder/                      # Seleção, prévia, FTS5, faltantes e verificação de posse
 │   ├── integrations/                # Pipeline de indexação pós-download
 │   ├── plugins/                     # Sistema de plugins + plugins nativos (builtin/)
-│   ├── telegram/                    # Cliente Telethon, serviço modular e repositório SQLite
+│   ├── telegram/                    # Cliente Telethon, serviço modular, pool FTS5 e repositório SQLite
 │   └── ui/                          # Interface PyQt6 (main_window, theme, finder_tabs, telegram_tabs, ...)
 ├── tests/                           # Suíte pytest (unitários e integração)
-├── build_exe.cmd                    # Script de build PyInstaller
+├── build_exe.cmd                    # Script opcional de build PyInstaller para Windows
 ├── config.ini.example               # Modelo mínimo de configuração
 ├── MediaManagement.spec             # Especificação PyInstaller
 ├── pyproject.toml                   # Dependências e configuração de ferramentas
