@@ -40,6 +40,7 @@ from media_management.plugins.builtin import (
     SmartOrganizerPlugin,
 )
 from media_management.ui.calibre_tab import CalibreTab
+from media_management.ui.cloud_tab import CloudTab
 from media_management.ui.dashboard_tab import DashboardTab
 from media_management.ui.finder_tabs import FinderPickerTab
 from media_management.ui.libraries_tab import LibrariesTab
@@ -179,6 +180,7 @@ class MediaManagementWindow(QMainWindow):
         )
         self.plugins_tab = PluginsTab(self.plugin_manager)
         self.libraries_tab = LibrariesTab(self.unified_db)
+        self.cloud_tab = CloudTab()
         self.dashboard_tab = DashboardTab(self.unified_db)
         self.calibre_tab = CalibreTab(
             db=self.unified_db,
@@ -190,6 +192,7 @@ class MediaManagementWindow(QMainWindow):
             self.picker_tab,
             self.suggestion_tab,
             self.libraries_tab,
+            self.cloud_tab,
             self.dashboard_tab,
             self.plugins_tab,
             self.calibre_tab,
@@ -210,6 +213,7 @@ class MediaManagementWindow(QMainWindow):
         self.stack.addWidget(self.libraries_tab)    # 4: Bibliotecas (Quadrinhos/YAC, Filmes, Séries)
         self.stack.addWidget(self.plugins_tab)      # 5: Plugins
         self.stack.addWidget(self.dashboard_tab)    # 6: Dashboard
+        self.stack.addWidget(self.cloud_tab)        # 7: Nuvem
 
         self.sidebar = self._build_sidebar()
         root_layout.addWidget(self.sidebar)
@@ -273,6 +277,7 @@ class MediaManagementWindow(QMainWindow):
             ("Bibliotecas", 4),
             ("Plugins", 5),
             ("Dashboard", 6),
+            ("Nuvem", 7),
         ]
         for label, index in nav_items:
             btn = QPushButton(label)
