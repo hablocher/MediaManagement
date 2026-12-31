@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Sequence, Tuple
+
+_log = logging.getLogger(__name__)
 
 from telethon import errors
 from telethon.tl.types import InputMessagesFilterDocument
@@ -239,6 +242,7 @@ class GlobalSearchMixin:
                                 filename=filename,
                                 ext=ext,
                                 file_size=file_size,
+                                caption=caption.strip(),
                             )
                         )
                     break
@@ -276,6 +280,133 @@ class GlobalSearchMixin:
         except asyncio.CancelledError:
             self._emit("[BUSCA GLOBAL] Interrompida imediatamente pelo usuário.")
             return results
+        finally:
+            await self._safe_disconnect(client)
+
+    async def fetch_message_posts(
+        self, channel_id: int, message_id: int, previous_count: int = 2
+    ) -> List[dict]:
+        """Busca o post do arquivo e até ``previous_count`` anteriores com capa em memória."""
+        target_id = int(message_id)
+        min_id = max(1, target_id - max(0, int(previous_count)))
+        ids = list(range(min_id, target_id + 1))
+        _log.info("fetch_message_posts: channel_id=%s ids=%s", channel_id, ids)
+        client = self._create_client()
+        try:
+            await asyncio.wait_for(client.start(), timeout=20.0)
+            try:
+                entity = await asyncio.wait_for(
+                    client.get_entity(int(channel_id)), timeout=15.0
+                )
+            except Exception as exc:
+                _log.warning(
+                    "fetch_message_posts: get_entity(%s) falhou (%s); tentando ID direto",
+                    channel_id,
+                    exc,
+                )
+                entity = int(channel_id)
+            messages = await asyncio.wait_for(
+                client.get_messages(entity, ids=ids), timeout=20.0
+            )
+            if not isinstance(messages, list):
+                messages = [messages]
+            by_id = {
+                int(getattr(m, "id", 0) or 0): m for m in messages if m is not None
+            }
+            _log.info(
+                "fetch_message_posts: retornou %d/%d mensagem(ns) para channel_id=%s",
+                len(by_id),
+                len(ids),
+                channel_id,
+            )
+            posts: List[dict] = []
+            for mid in ids:
+                msg = by_id.get(mid)
+                if msg is None:
+                    continue
+                txt = str(
+                    getattr(msg, "message", None) or getattr(msg, "text", None) or ""
+                ).strip()
+                has_photo = getattr(msg, "photo", None) is not None
+                doc_info = self._extract_document_info(msg)
+                if not txt and not has_photo and mid != target_id:
+                    continue
+                photo_bytes: Optional[bytes] = None
+                if has_photo:
+                    try:
+                        raw = await asyncio.wait_for(
+                            client.download_media(msg, file=bytes), timeout=10.0
+                        )
+                        if isinstance(raw, (bytes, bytearray)) and len(raw) <= 5 * 1024 * 1024:
+                            photo_bytes = bytes(raw)
+                    except Exception as exc:
+                        _log.warning("fetch_message_posts: falha ao baixar capa #%s: %s", mid, exc)
+                        photo_bytes = None
+                date_lbl, _ = self._format_local_date(getattr(msg, "date", None))
+                posts.append(
+                    {
+                        "message_id": mid,
+                        "is_target": mid == target_id,
+                        "text": txt,
+                        "date_local": date_lbl,
+                        "views": int(getattr(msg, "views", 0) or 0),
+                        "photo_bytes": photo_bytes,
+                        "filename": doc_info[0] if doc_info else "",
+                        "file_size": int(doc_info[2]) if doc_info else 0,
+                    }
+                )
+            return posts
+        except errors.FloodWaitError as exc:
+            _log.warning("fetch_message_posts: FloodWait %ss", exc.seconds)
+            self._emit(
+                f"[CONTEXTO] FloodWait ({exc.seconds}s) — consulta cancelada para proteger a conta."
+            )
+            return []
+        except asyncio.TimeoutError:
+            _log.warning("fetch_message_posts: timeout para channel_id=%s ids=%s", channel_id, ids)
+            raise TimeoutError("Tempo esgotado ao consultar o Telegram (20s).")
+        finally:
+            await self._safe_disconnect(client)
+
+    async def fetch_message_context(
+        self, channel_id: int, message_id: int, previous_count: int = 2
+    ) -> str:
+        """Busca o post do arquivo e até ``previous_count`` posts anteriores em 1 única chamada RPC.
+
+        Retorna os blocos formatados em ordem cronológica (mais antigo -> post do arquivo).
+        """
+        target_id = int(message_id)
+        min_id = max(1, target_id - max(0, int(previous_count)))
+        ids = list(range(min_id, target_id + 1))
+        client = self._create_client()
+        try:
+            await client.start()
+            messages = await client.get_messages(int(channel_id), ids=ids)
+            if not isinstance(messages, list):
+                messages = [messages]
+            by_id = {
+                int(getattr(m, "id", 0) or 0): m for m in messages if m is not None
+            }
+            blocks: List[str] = []
+            for mid in ids:
+                msg = by_id.get(mid)
+                if msg is None:
+                    continue
+                txt = str(
+                    getattr(msg, "message", None) or getattr(msg, "text", None) or ""
+                ).strip()
+                if not txt:
+                    continue
+                date_lbl, _ = self._format_local_date(getattr(msg, "date", None))
+                tag = "Post do arquivo" if mid == target_id else f"Post anterior (#{mid})"
+                header = f"{tag} • {date_lbl}" if date_lbl else tag
+                blocks.append(f"[{header}]\n{txt}")
+            return "\n\n".join(blocks)
+        except errors.FloodWaitError as exc:
+            self._emit(
+                f"[CONTEXTO] FloodWait ({exc.seconds}s) — consulta cancelada para proteger a conta."
+            )
+            return ""
         finally:
             await self._safe_disconnect(client)
 

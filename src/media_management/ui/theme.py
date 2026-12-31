@@ -211,6 +211,14 @@ QPushButton#dangerButton {{
     color: #ffffff;
 }}
 
+QPushButton#primaryButton:disabled,
+QPushButton#dangerButton:disabled,
+QPushButton#successButton:disabled {{
+    background-color: {p.btn_bg};
+    border-color: {p.border};
+    color: {p.muted};
+}}
+
 QPushButton#successButton {{
     background-color: {p.success};
     border-color: {p.success};
@@ -399,6 +407,17 @@ def list_themes() -> List[Tuple[str, str]]:
     return [(tid, label) for tid, (label, _pal) in THEMES.items()]
 
 
+def is_dark_theme(theme_id: str) -> bool:
+    """Determina se o tema é escuro com base na luminância relativa da cor de fundo."""
+    entry = THEMES.get(theme_id) or THEMES["dark"]
+    hex_bg = entry[1].bg.lstrip("#")
+    if len(hex_bg) != 6:
+        return True
+    r, g, b = int(hex_bg[0:2], 16), int(hex_bg[2:4], 16), int(hex_bg[4:6], 16)
+    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    return luminance < 0.5
+
+
 def get_theme_stylesheet(theme_id: str) -> str:
     """Retorna o QSS completo para o ``theme_id`` informado."""
     entry = THEMES.get(theme_id) or THEMES["dark"]
@@ -416,5 +435,6 @@ __all__ = [
     "THEMES",
     "get_stylesheet",
     "get_theme_stylesheet",
+    "is_dark_theme",
     "list_themes",
 ]

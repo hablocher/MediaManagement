@@ -293,10 +293,128 @@ def _migration_v3_media_items(conn: sqlite3.Connection) -> None:
         pass
 
 
+def _migration_v4_suggestion_pool_fts(conn: sqlite3.Connection) -> None:
+    """v4: índice (category, date_iso) e FTS5 sincronizado para suggestion_pool."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS suggestion_pool (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id INTEGER NOT NULL,
+            channel_name TEXT,
+            message_id INTEGER NOT NULL,
+            filename TEXT NOT NULL,
+            ext TEXT NOT NULL,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            date_local TEXT,
+            date_iso TEXT,
+            category TEXT NOT NULL,
+            fetched_at TEXT NOT NULL,
+            UNIQUE(channel_id, message_id)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_suggestion_pool_cat ON suggestion_pool(category)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_suggestion_pool_cat_date "
+        "ON suggestion_pool(category, date_iso DESC)"
+    )
+    try:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS suggestion_pool_fts
+            USING fts5(filename, channel_name, content='suggestion_pool', content_rowid='id')
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_ai
+            AFTER INSERT ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(rowid, filename, channel_name)
+                VALUES (new.id, new.filename, COALESCE(new.channel_name, ''));
+            END;
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_ad
+            AFTER DELETE ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(suggestion_pool_fts, rowid, filename, channel_name)
+                VALUES ('delete', old.id, old.filename, COALESCE(old.channel_name, ''));
+            END;
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_au
+            AFTER UPDATE ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(suggestion_pool_fts, rowid, filename, channel_name)
+                VALUES ('delete', old.id, old.filename, COALESCE(old.channel_name, ''));
+                INSERT INTO suggestion_pool_fts(rowid, filename, channel_name)
+                VALUES (new.id, new.filename, COALESCE(new.channel_name, ''));
+            END;
+            """
+        )
+        conn.execute("INSERT INTO suggestion_pool_fts(suggestion_pool_fts) VALUES('rebuild')")
+    except sqlite3.OperationalError:
+        pass
+
+
+def _migration_v5_suggestion_pool_caption(conn: sqlite3.Connection) -> None:
+    """v5: adiciona coluna caption em suggestion_pool e atualiza o índice FTS5."""
+    _add_column_if_missing(conn, "suggestion_pool", "caption", "TEXT NOT NULL DEFAULT ''")
+    try:
+        conn.execute("DROP TRIGGER IF EXISTS trg_suggestion_pool_ai")
+        conn.execute("DROP TRIGGER IF EXISTS trg_suggestion_pool_ad")
+        conn.execute("DROP TRIGGER IF EXISTS trg_suggestion_pool_au")
+        conn.execute("DROP TABLE IF EXISTS suggestion_pool_fts")
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS suggestion_pool_fts
+            USING fts5(filename, channel_name, caption, content='suggestion_pool', content_rowid='id')
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_ai
+            AFTER INSERT ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(rowid, filename, channel_name, caption)
+                VALUES (new.id, new.filename, COALESCE(new.channel_name, ''), COALESCE(new.caption, ''));
+            END;
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_ad
+            AFTER DELETE ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(suggestion_pool_fts, rowid, filename, channel_name, caption)
+                VALUES ('delete', old.id, old.filename, COALESCE(old.channel_name, ''), COALESCE(old.caption, ''));
+            END;
+            """
+        )
+        conn.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_suggestion_pool_au
+            AFTER UPDATE ON suggestion_pool BEGIN
+                INSERT INTO suggestion_pool_fts(suggestion_pool_fts, rowid, filename, channel_name, caption)
+                VALUES ('delete', old.id, old.filename, COALESCE(old.channel_name, ''), COALESCE(old.caption, ''));
+                INSERT INTO suggestion_pool_fts(rowid, filename, channel_name, caption)
+                VALUES (new.id, new.filename, COALESCE(new.channel_name, ''), COALESCE(new.caption, ''));
+            END;
+            """
+        )
+        conn.execute("INSERT INTO suggestion_pool_fts(suggestion_pool_fts) VALUES('rebuild')")
+    except sqlite3.OperationalError:
+        pass
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "calibre_libraries_and_media_indexes", _migration_v1_calibre_and_media_indexes),
     (2, "unified_settings_namespace_and_retention", _migration_v2_unified_settings_and_retention),
     (3, "media_items_and_unified_fts", _migration_v3_media_items),
+    (4, "suggestion_pool_fts_and_indexes", _migration_v4_suggestion_pool_fts),
+    (5, "suggestion_pool_caption", _migration_v5_suggestion_pool_caption),
 ]
 
 

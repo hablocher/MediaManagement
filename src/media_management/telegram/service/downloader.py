@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import logging
 import os
 import threading
 import time
 from typing import Optional, Sequence
+
+_log = logging.getLogger(__name__)
 
 from telethon import errors
 
@@ -31,8 +34,13 @@ from .models import DownloadSummary
 
 class DownloaderMixin:
     def _make_download_progress_cb(self, label_prefix: str):
-        """Cria callback de progresso em bytes/MB/velocidade com throttle (~0.25s)."""
-        state = {"last_emit": 0.0, "start": time.monotonic()}
+        """Cria callback de progresso em bytes/MB/velocidade com throttle (~0.25s) e log periódico."""
+        state = {
+            "last_emit": 0.0,
+            "last_log": 0.0,
+            "last_bucket": -1,
+            "start": time.monotonic(),
+        }
 
         def _cb(current: int, total: int) -> None:
             now = time.monotonic()
@@ -48,9 +56,24 @@ class DownloaderMixin:
                     f"({format_bytes(current)} / {format_bytes(total)} — {format_bytes(speed)}/s)"
                 )
                 self._emit_progress(int(current), int(total), text)
+                bucket = int(pct // 25)
+                if (
+                    current >= total
+                    or bucket > state["last_bucket"]
+                    or (now - state["last_log"]) >= 10.0
+                ):
+                    state["last_bucket"] = bucket
+                    state["last_log"] = now
+                    _log.info("%s", text)
+                    if current < total:
+                        self._emit(f"[PROGRESSO] {text}")
             else:
                 text = f"{label_prefix}: {format_bytes(current)} ({format_bytes(speed)}/s)"
                 self._emit_progress(0, 0, text)
+                if (now - state["last_log"]) >= 10.0:
+                    state["last_log"] = now
+                    _log.info("%s", text)
+                    self._emit(f"[PROGRESSO] {text}")
 
         return _cb
 

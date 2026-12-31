@@ -88,6 +88,7 @@ class GlobalSearchResult:
     ext: str
     file_size: int
     local_status: str = ""  # "" | "imported" | "duplicate" | "downloaded_only"
+    caption: str = ""
 
 
 

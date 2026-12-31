@@ -41,6 +41,14 @@ def test_build_standardized_filename_returns_none_without_issue_number() -> None
     assert build_standardized_filename(path) is None
 
 
+def test_build_standardized_filename_avoids_roman_x_and_year_as_issue() -> None:
+    assert (
+        build_standardized_filename(Path("X-Men - Outback 005 (10-2026) [Só Quadrinhos].cbr"))
+        == "X-Men - Outback #005 (2026).cbr"
+    )
+    assert build_standardized_filename(Path("Red Sonja 1973 (one-shot).cbr")) is None
+
+
 def test_comic_renamer_dry_run_does_not_rename_on_disk(tmp_path: Path) -> None:
     src = tmp_path / "Flash - Absoluto 1 (DarkseidClub) (2025).cbr"
     src.write_bytes(b"cbr")

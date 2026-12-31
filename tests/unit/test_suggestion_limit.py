@@ -98,7 +98,7 @@ def test_suggestion_tab_passes_selected_limit_to_worker(tmp_path: Path) -> None:
 def test_suggestion_tab_date_filter_persists_and_filters_local_pool(tmp_path: Path) -> None:
     _app = _ensure_qapp()
     assert _app is not None
-    cfg = AppConfig(api_id=123, api_hash="abc")
+    cfg = AppConfig(api_id=0, api_hash="")
 
     with UnifiedDatabase(tmp_path / "u.db") as db:
         tab = SuggestionTab(db=db, get_telegram_config=lambda: cfg)
@@ -201,8 +201,13 @@ def test_suggestion_tab_stop_button_cancels_worker_and_queue(tmp_path: Path) -> 
 
         tab._worker = _FakeRunningWorker()
         tab._pending_queries = ["cbz", "epub"]
-        tab.btn_fetch.setEnabled(False)
-        tab.btn_stop.setEnabled(True)
+        tab._set_updating_state(True)
+        assert tab.btn_stop.isEnabled() is True
+        assert tab.btn_fetch.isEnabled() is False
+        assert tab.btn_pick.isEnabled() is False
+        assert tab.btn_search_pool.isEnabled() is False
+        assert tab.btn_download.isEnabled() is False
+        assert tab.btn_clear_pool.isEnabled() is False
 
         tab._stop_search()
         assert cancel_calls["count"] == 1
@@ -213,6 +218,9 @@ def test_suggestion_tab_stop_button_cancels_worker_and_queue(tmp_path: Path) -> 
         tab._on_worker_finished()
         assert tab._worker is None
         assert tab.btn_fetch.isEnabled() is True
+        assert tab.btn_pick.isEnabled() is True
+        assert tab.btn_search_pool.isEnabled() is True
+        assert tab.btn_clear_pool.isEnabled() is True
         assert "interrompida" in tab.status_lbl.text().lower()
 
 
@@ -257,7 +265,7 @@ def test_suggestion_tab_clear_pool_by_category_and_all(tmp_path: Path) -> None:
 def test_suggestion_tab_search_pool_filters_and_selects_row(tmp_path: Path) -> None:
     _app = _ensure_qapp()
     assert _app is not None
-    cfg = AppConfig(api_id=123, api_hash="abc")
+    cfg = AppConfig(api_id=0, api_hash="")
 
     with UnifiedDatabase(tmp_path / "u.db") as db:
         tab = SuggestionTab(db=db, get_telegram_config=lambda: cfg)

@@ -84,9 +84,11 @@ def build_standardized_filename(
     stem_no_prefix = orig_stem[2:] if has_read_prefix else orig_stem
     year = extract_year(stem_no_prefix)
 
-    # Remove ano e parênteses antes de extrair o número da edição
+    # Remove tags, parênteses e anos soltos antes de extrair o número da edição
     stem_for_num = re.sub(r"\[[^\]]*\]", " ", stem_no_prefix)
     stem_for_num = re.sub(r"\([^\)]*\)", " ", stem_for_num)
+    stem_for_num = re.sub(r"\b(?:19|20)\d{2}\b", " ", stem_for_num)
+    stem_for_num = re.sub(r"\s+", " ", stem_for_num).strip()
 
     dec_match = _DECIMAL_ISSUE_RE.search(stem_for_num)
     if dec_match:
@@ -94,11 +96,17 @@ def build_standardized_filename(
         int_part, frac_part = dec_match.group(1).split(".", 1)
         issue_token = f"#{int(int_part):03d}.{frac_part}"
     else:
-        num_info = extract_number_from_filename(f"{stem_for_num}{ext}")
-        if num_info is None:
-            return None
-        raw_num, _kind = num_info
-        issue_token = format_issue_number(raw_num, stem_for_num)
+        # Prefere número arábico explícito (evita interpretar 'X' em 'X-Men' como romano 10)
+        arabic_matches = re.findall(r"#?(\d{1,4})\b", stem_for_num)
+        if arabic_matches:
+            raw_num = float(int(arabic_matches[-1]))
+            issue_token = f"#{int(arabic_matches[-1]):03d}"
+        else:
+            num_info = extract_number_from_filename(f"{stem_for_num}{ext}")
+            if num_info is None:
+                return None
+            raw_num, _kind = num_info
+            issue_token = format_issue_number(raw_num, stem_for_num)
 
     if raw_num < 0 or raw_num > 2000:
         return None

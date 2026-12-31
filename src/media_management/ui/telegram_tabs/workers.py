@@ -394,3 +394,70 @@ class DownloadByLinkWorker(_BaseTelegramWorker):
             self.finished_summary.emit(DownloadSummary(cancelled=True))
         except Exception as exc:
             self.error_occurred.emit(str(exc))
+
+
+class MessageContextWorker(_BaseTelegramWorker):
+    """Obtém o texto do post (ou do anterior se vazio) em 1 única chamada RPC."""
+
+    context_loaded = pyqtSignal(object, int, str)  # (channel_id 64-bit, message_id, text)
+
+    def __init__(
+        self,
+        config: AppConfig,
+        channel_id: int,
+        message_id: int,
+        parent=None,
+    ) -> None:
+        super().__init__(config, parent)
+        self.channel_id = int(channel_id)
+        self.message_id = int(message_id)
+
+    def run(self) -> None:
+        service = self._build_service()
+        try:
+            text = self._run_coro(
+                service.fetch_message_context(
+                    channel_id=self.channel_id,
+                    message_id=self.message_id,
+                )
+            )
+            self.context_loaded.emit(self.channel_id, self.message_id, str(text or ""))
+        except asyncio.CancelledError:
+            self.context_loaded.emit(self.channel_id, self.message_id, "")
+        except Exception as exc:
+            self.error_occurred.emit(f"{type(exc).__name__}: {exc}")
+
+
+class MessagePostsWorker(_BaseTelegramWorker):
+    """Obtém o post do arquivo e até 2 anteriores com capa em memória."""
+
+    posts_loaded = pyqtSignal(object, int, list)  # (channel_id 64-bit, message_id, List[dict])
+
+    def __init__(
+        self,
+        config: AppConfig,
+        channel_id: int,
+        message_id: int,
+        previous_count: int = 2,
+        parent=None,
+    ) -> None:
+        super().__init__(config, parent)
+        self.channel_id = int(channel_id)
+        self.message_id = int(message_id)
+        self.previous_count = int(previous_count)
+
+    def run(self) -> None:
+        service = self._build_service()
+        try:
+            posts = self._run_coro(
+                service.fetch_message_posts(
+                    channel_id=self.channel_id,
+                    message_id=self.message_id,
+                    previous_count=self.previous_count,
+                )
+            )
+            self.posts_loaded.emit(self.channel_id, self.message_id, list(posts or []))
+        except asyncio.CancelledError:
+            self.posts_loaded.emit(self.channel_id, self.message_id, [])
+        except Exception as exc:
+            self.error_occurred.emit(f"{type(exc).__name__}: {exc}")

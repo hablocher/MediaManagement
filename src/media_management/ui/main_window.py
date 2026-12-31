@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QStatusBar,
@@ -29,6 +30,7 @@ from media_management.config import (
 )
 from media_management.database import UnifiedDatabase
 from media_management.integrations.pipeline import index_file_in_finder
+from media_management.logging_setup import configure_logging
 from media_management.paths import get_default_config_ini_path, get_default_db_path
 from media_management.plugins import PluginManager
 from media_management.plugins.builtin import (
@@ -41,8 +43,74 @@ from media_management.ui.finder_tabs import FinderPickerTab
 from media_management.ui.plugins_tab import PluginsTab
 from media_management.ui.suggestion_tab import SuggestionTab
 from media_management.ui.telegram_tabs.main_window import MainWindow as TelegramMainWindow
-from media_management.ui.theme import get_theme_stylesheet, list_themes
+from media_management.ui.theme import get_theme_stylesheet, is_dark_theme, list_themes
 from media_management.ui.unified_settings_dialog import UnifiedSettingsDialog
+
+
+class _PostDownloadWorker(QThread):
+    """Indexa arquivos baixados e executa plugins pós-download sem travar a UI."""
+
+    log_emitted = pyqtSignal(str, str)
+    done = pyqtSignal(int, int, int)  # (downloaded, imported, indexed)
+
+    def __init__(
+        self,
+        db_path: Path,
+        candidates: list[tuple[Optional[int], str, str, int]],
+        downloaded: int,
+        imported: int,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._db_path = db_path
+        self._candidates = candidates
+        self._downloaded = downloaded
+        self._imported = imported
+
+    def run(self) -> None:
+        indexed = 0
+        processed_paths: set[str] = set()
+        try:
+            with UnifiedDatabase(self._db_path) as db:
+                pm = PluginManager(db)
+                pm.register(CalibreImporterPlugin(), enabled_by_default=True, priority=10)
+                pm.register(SmartOrganizerPlugin(), enabled_by_default=True, priority=20)
+                pm.register(ComicRenamerPlugin(), enabled_by_default=True, priority=30)
+
+                def _emit_log(msg: str, level: str = "info") -> None:
+                    self.log_emitted.emit(str(msg), str(level))
+
+                for ch_id, ch_name, target_dir, limit in self._candidates:
+                    if ch_id is None:
+                        rows = db.finder._conn.execute(
+                            "SELECT filename FROM imported_files ORDER BY processed_at DESC LIMIT ?",
+                            (limit,),
+                        ).fetchall()
+                    else:
+                        rows = db.finder._conn.execute(
+                            """
+                            SELECT filename FROM imported_files
+                            WHERE channel_id = ?
+                            ORDER BY processed_at DESC LIMIT ?
+                            """,
+                            (ch_id, limit),
+                        ).fetchall()
+                    for row in rows:
+                        candidate = Path(target_dir) / str(row["filename"])
+                        key = str(candidate).lower()
+                        if candidate.exists() and key not in processed_paths:
+                            processed_paths.add(key)
+                            index_file_in_finder(db, candidate)
+                            indexed += 1
+                            pm.process_file(
+                                candidate,
+                                channel_id=ch_id,
+                                channel_name=ch_name,
+                                log=_emit_log,
+                            )
+        except Exception as exc:
+            self.log_emitted.emit(f"Erro no pós-download: {type(exc).__name__}: {exc}", "warning")
+        self.done.emit(self._downloaded, self._imported, indexed)
 
 
 class MediaManagementWindow(QMainWindow):
@@ -54,9 +122,12 @@ class MediaManagementWindow(QMainWindow):
         config_ini_path: Optional[Path | str] = None,
     ) -> None:
         super().__init__()
+        configure_logging()
         self.setWindowTitle("MediaManagement")
         self.resize(1380, 860)
         self._is_dark_theme = True
+        self._progress_connected_worker = None
+        self._post_download_worker: Optional[_PostDownloadWorker] = None
 
         resolved_db = Path(db_path) if db_path else get_default_db_path()
         resolved_ini = Path(config_ini_path) if config_ini_path else get_default_config_ini_path()
@@ -67,7 +138,7 @@ class MediaManagementWindow(QMainWindow):
             saved_dark = bool(self.unified_db.finder.get_setting("ui_dark_theme", True))
             saved_theme = "dark" if saved_dark else "light"
         self._theme_id = saved_theme
-        self._is_dark_theme = saved_theme == "dark"
+        self._is_dark_theme = is_dark_theme(saved_theme)
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_theme_stylesheet(self._theme_id))
@@ -94,6 +165,7 @@ class MediaManagementWindow(QMainWindow):
         if hasattr(self.telegram_window.settings_tab, "cal_group"):
             self.telegram_window.settings_tab.cal_group.setVisible(False)
         self.picker_tab = FinderPickerTab(self.unified_db, self.finder_config)
+        self.picker_tab.set_dark_theme_flag(self._is_dark_theme)
         self.suggestion_tab = SuggestionTab(
             db=self.unified_db,
             get_telegram_config=lambda: self.telegram_window.config,
@@ -249,9 +321,31 @@ class MediaManagementWindow(QMainWindow):
         self.setStatusBar(status)
 
         self.tg_status_label = QLabel("Telegram: pronto")
+        self.global_progress_bar = QProgressBar(self)
+        self.global_progress_bar.setMaximumWidth(220)
+        self.global_progress_bar.setMaximumHeight(14)
+        self.global_progress_bar.setVisible(False)
         self.finder_status_label = QLabel("Finder: pronto")
         status.addWidget(self.tg_status_label, stretch=1)
+        status.addWidget(self.global_progress_bar)
         status.addWidget(self.finder_status_label, stretch=1)
+
+    def _on_global_progress(self, current: int, total: int, text: str) -> None:
+        self.global_progress_bar.setVisible(True)
+        if total > 0:
+            self.global_progress_bar.setRange(0, total)
+            self.global_progress_bar.setValue(min(current, total))
+        else:
+            self.global_progress_bar.setRange(0, 0)
+        if text:
+            self.tg_status_label.setText(f"Telegram: {text}")
+            self.suggestion_tab.status_lbl.setText(text)
+
+    def _on_global_worker_finished(self) -> None:
+        self.global_progress_bar.setVisible(False)
+        self.global_progress_bar.setRange(0, 100)
+        self.global_progress_bar.setValue(0)
+        self._progress_connected_worker = None
 
     def _on_theme_changed(self) -> None:
         theme_id = str(self.theme_combo.currentData() or "dark")
@@ -263,7 +357,7 @@ class MediaManagementWindow(QMainWindow):
         if app is None:
             return
         self._theme_id = theme_id
-        self._is_dark_theme = theme_id == "dark"
+        self._is_dark_theme = is_dark_theme(theme_id)
         self.unified_db.finder.set_setting("ui_theme", theme_id)
         self.unified_db.finder.set_setting("ui_dark_theme", self._is_dark_theme)
         app.setStyleSheet(get_theme_stylesheet(theme_id))
@@ -308,66 +402,62 @@ class MediaManagementWindow(QMainWindow):
         self.suggestion_tab.status_lbl.setText(f"Iniciando download de '{item.filename}'...")
         self.telegram_window._start_search_download([item], dest_dir)
         active = getattr(self.telegram_window, "_active_worker", None)
-        if active is not None and hasattr(active, "progress_updated"):
-            active.progress_updated.connect(
-                lambda _cur, _tot, txt: self.tg_status_label.setText(f"Telegram: {txt}")
-            )
-            active.progress_updated.connect(
-                lambda _cur, _tot, txt: self.suggestion_tab.status_lbl.setText(txt)
-            )
+        if (
+            active is not None
+            and active is not self._progress_connected_worker
+            and hasattr(active, "progress_updated")
+        ):
+            self._progress_connected_worker = active
+            self.global_progress_bar.setRange(0, 0)
+            self.global_progress_bar.setVisible(True)
+            active.progress_updated.connect(self._on_global_progress)
+            if hasattr(active, "finished"):
+                active.finished.connect(self._on_global_worker_finished)
 
     def _on_telegram_download_completed(self, summary) -> None:
-        """Indexa novos arquivos no FTS5 e atualiza a Biblioteca sem alterar as pastas do Finder."""
-        indexed = 0
-        processed_paths: set[str] = set()
-        try:
-            search_dir = ""
-            if hasattr(self.telegram_window.search_tab, "dest_dir_edit"):
-                search_dir = str(self.telegram_window.search_tab.dest_dir_edit.text() or "").strip()
-
-            state_repo = self.telegram_window._make_state_repo()
-            candidate_dirs: list[tuple[Optional[int], str, str]] = []
-            if search_dir:
-                candidate_dirs.append((None, "Busca Global", search_dir))
-            for ch in state_repo.list_channels():
-                ch_dir = str(getattr(ch, "download_path", "") or "").strip()
-                if ch_dir:
-                    candidate_dirs.append((ch.channel_id, ch.name or "", ch_dir))
-
-            for ch_id, ch_name, target_dir in candidate_dirs:
-                if ch_id is None:
-                    rows = self.unified_db.finder._conn.execute(
-                        "SELECT filename FROM imported_files ORDER BY processed_at DESC LIMIT 20"
-                    ).fetchall()
-                else:
-                    rows = self.unified_db.finder._conn.execute(
-                        """
-                        SELECT filename FROM imported_files
-                        WHERE channel_id = ?
-                        ORDER BY processed_at DESC LIMIT 20
-                        """,
-                        (ch_id,),
-                    ).fetchall()
-                for row in rows:
-                    candidate = Path(target_dir) / str(row["filename"])
-                    key = str(candidate).lower()
-                    if candidate.exists() and key not in processed_paths:
-                        processed_paths.add(key)
-                        index_file_in_finder(self.unified_db, candidate)
-                        indexed += 1
-                        self.plugin_manager.process_file(
-                            candidate,
-                            channel_id=ch_id,
-                            channel_name=ch_name,
-                            log=self.picker_tab._append_log,
-                        )
-        except Exception:
-            pass
-
-        self.picker_tab.search_panel.refresh()
-        self.plugins_tab.refresh_all()
+        """Indexa novos arquivos e executa plugins em background (sem travar a UI)."""
         downloaded = int(getattr(summary, "downloaded", 0) or 0)
         imported = int(getattr(summary, "imported", 0) or 0)
+        if downloaded <= 0:
+            self.tg_status_label.setText(
+                f"Telegram: concluído ({downloaded} baixado(s), {imported} Calibre)"
+            )
+            return
+
+        search_dir = ""
+        if hasattr(self.telegram_window.search_tab, "dest_dir_edit"):
+            search_dir = str(self.telegram_window.search_tab.dest_dir_edit.text() or "").strip()
+
+        state_repo = self.telegram_window._make_state_repo()
+        limit = min(max(downloaded, 1), 20)
+        candidates: list[tuple[Optional[int], str, str, int]] = []
+        if search_dir:
+            candidates.append((None, "Busca Global", search_dir, limit))
+        for ch in state_repo.list_channels():
+            ch_dir = str(getattr(ch, "download_path", "") or "").strip()
+            if ch_dir:
+                candidates.append((ch.channel_id, ch.name or "", ch_dir, limit))
+
+        self.tg_status_label.setText(
+            f"Telegram: executando pós-download ({downloaded} arquivo(s))..."
+        )
+        worker = _PostDownloadWorker(
+            db_path=Path(self.unified_db.db_path),
+            candidates=candidates,
+            downloaded=downloaded,
+            imported=imported,
+            parent=self,
+        )
+        worker.log_emitted.connect(self.picker_tab._append_log)
+        worker.done.connect(self._on_post_download_done)
+        worker.finished.connect(worker.deleteLater)
+        self._post_download_worker = worker
+        worker.start()
+
+    def _on_post_download_done(self, downloaded: int, imported: int, indexed: int) -> None:
+        self._post_download_worker = None
+        self.picker_tab.search_panel.refresh()
+        self.plugins_tab.refresh_all()
         self.tg_status_label.setText(
             f"Telegram: concluído ({downloaded} baixado(s), {imported} Calibre, "
             f"{indexed} indexado(s) na Biblioteca)"
