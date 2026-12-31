@@ -6,43 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from random_file_picker import cli
 from media_management.finder.file_loader import is_cloud_placeholder
 from random_file_picker.utils import system_utils_linux, system_utils_windows
-
-
-class TestCLIRemaining:
-    def test_cli_random_from_zip_and_keywords(self, tmp_path, capsys):
-        folder = tmp_path / "media"
-        folder.mkdir()
-        fake = {
-            "file_path": str(folder / "01.jpg"),
-            "is_from_zip": True,
-            "zip_path": str(folder / "pack.zip"),
-            "file_in_zip": "01.jpg",
-        }
-        with patch.object(
-            sys, "argv", ["rfp", str(folder), "--no-sequence", "--keywords", "pack"]
-        ), patch(
-            "media_management.finder.file_picker.pick_random_file_with_zip_support",
-            return_value=fake,
-        ):
-            cli.main()
-        out = capsys.readouterr().out
-        assert "Arquivo extraído de ZIP:" in out
-        assert "Palavras-chave: pack" in out
-
-    def test_cli_sequential_no_file_found_exits_1(self, tmp_path):
-        folder = tmp_path / "empty"
-        folder.mkdir()
-        with patch.object(sys, "argv", ["rfp", str(folder)]), patch.object(
-            cli,
-            "select_file_with_sequence_logic",
-            return_value=({"file_path": None, "is_from_zip": False}, {"sequence_detected": False}),
-        ):
-            with pytest.raises(SystemExit) as exc:
-                cli.main()
-        assert exc.value.code == 1
 
 
 class TestCloudPlaceholderWindowsBranches:

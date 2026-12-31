@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 import tempfile
 import shutil
-from src.random_file_picker.core.sequential_selector import analyze_folder_sequence, get_next_unread_file, SequentialFileTracker
+from media_management.finder.sequential_selector import analyze_folder_sequence, get_next_unread_file, SequentialFileTracker
 
 
 class TestSequentialKeywordModes(unittest.TestCase):

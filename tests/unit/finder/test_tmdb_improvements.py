@@ -1,7 +1,7 @@
 """Testes para validar as melhorias na busca do TMDb."""
 
 import pytest
-from src.random_file_picker.utils.movie_poster import MoviePosterFetcher
+from media_management.finder.movie_poster import MoviePosterFetcher
 
 
 class TestMovieNameCleaning:

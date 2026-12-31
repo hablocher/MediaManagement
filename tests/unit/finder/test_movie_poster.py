@@ -2,7 +2,7 @@
 
 import pytest
 from pathlib import Path
-from src.random_file_picker.utils.movie_poster import MoviePosterFetcher
+from media_management.finder.movie_poster import MoviePosterFetcher
 
 
 class TestMoviePosterFetcher:

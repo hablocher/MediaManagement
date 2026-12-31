@@ -3,7 +3,7 @@
 import pytest
 import tempfile
 from pathlib import Path
-from src.random_file_picker.core.file_picker import collect_files, list_files_in_zip
+from media_management.finder.file_picker import collect_files, list_files_in_zip
 
 
 class TestIgnoredExtensions:
