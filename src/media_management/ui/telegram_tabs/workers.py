@@ -302,10 +302,14 @@ class GlobalSearchWorker(_BaseTelegramWorker):
         query: str,
         limit_per_channel: int = 30,
         parent=None,
+        start_date=None,
+        end_date=None,
     ) -> None:
         super().__init__(config, parent)
         self.query = query
         self.limit_per_channel = int(limit_per_channel)
+        self.start_date = start_date
+        self.end_date = end_date
 
     def run(self) -> None:
         service = self._build_service()
@@ -315,6 +319,8 @@ class GlobalSearchWorker(_BaseTelegramWorker):
                     query=self.query,
                     limit_per_channel=self.limit_per_channel,
                     cancel_event=self.cancel_event,
+                    start_date=self.start_date,
+                    end_date=self.end_date,
                 )
             )
             self.finished_results.emit(results)

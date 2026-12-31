@@ -6,6 +6,7 @@ import asyncio
 import os
 import re
 import threading
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Sequence, Tuple
 
 from telethon import errors
@@ -113,11 +114,15 @@ class GlobalSearchMixin:
         query: str,
         limit_per_channel: int = 100,
         cancel_event: Optional[threading.Event] = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
     ) -> List[GlobalSearchResult]:
         """Busca arquivos em todos os canais usando messages.searchGlobal (entity=None).
 
         Suporta operadores locais ``AND`` / ``OR`` (ex.: ``"Especial (01 OR 03)"``),
         enviando ao Telegram apenas os termos obrigatórios em 1 única chamada.
+        Quando ``start_date`` / ``end_date`` são informadas, usa ``offset_date`` nativo
+        e encerra a paginação assim que encontrar mensagens anteriores a ``start_date``.
         """
         clean_query = (query or "").strip()
         if not clean_query:
@@ -127,17 +132,34 @@ class GlobalSearchMixin:
         if not remote_query:
             return []
         results: List[GlobalSearchResult] = []
-        limit = max(1, int(limit_per_channel))
+        raw_limit = int(limit_per_channel)
+        limit: Optional[int] = None if raw_limit <= 0 else raw_limit
+        limit_label = "tudo (sem limite)" if limit is None else f"{limit} resultado(s)"
+        iter_kwargs = {
+            "search": remote_query,
+            "filter": InputMessagesFilterDocument(),
+            "limit": limit,
+        }
+        if end_date is not None:
+            iter_kwargs["offset_date"] = datetime(
+                end_date.year, end_date.month, end_date.day, tzinfo=timezone.utc
+            ) + timedelta(days=1)
+
+        range_label = ""
+        if start_date or end_date:
+            s_lbl = start_date.strftime("%d/%m/%Y") if start_date else "..."
+            e_lbl = end_date.strftime("%d/%m/%Y") if end_date else "..."
+            range_label = f" | período: {s_lbl} a {e_lbl}"
 
         if any_groups:
             self._emit(
                 f"[BUSCA GLOBAL] Pesquisando '{remote_query}' no Telegram + filtro AND/OR local "
-                f"'{clean_query}' (limite: {limit} resultado(s))..."
+                f"'{clean_query}' (limite: {limit_label}{range_label})..."
             )
         else:
             self._emit(
                 f"[BUSCA GLOBAL] Pesquisando '{remote_query}' via searchGlobal "
-                f"(limite: {limit} resultado(s))..."
+                f"(limite: {limit_label}{range_label})..."
             )
         client = self._create_client()
         try:
@@ -145,20 +167,27 @@ class GlobalSearchMixin:
             for attempt in range(2):
                 try:
                     seen_count = 0
-                    async for message in client.iter_messages(
-                        None,
-                        search=remote_query,
-                        filter=InputMessagesFilterDocument(),
-                        limit=limit,
-                    ):
+                    async for message in client.iter_messages(None, **iter_kwargs):
                         if cancel_event and cancel_event.is_set():
                             self._emit("[BUSCA GLOBAL] Cancelada pelo usuário.")
                             break
+                        if start_date is not None or end_date is not None:
+                            msg_dt = getattr(message, "date", None)
+                            if msg_dt is not None:
+                                msg_date = msg_dt.date() if isinstance(msg_dt, datetime) else msg_dt
+                                if end_date is not None and msg_date > end_date:
+                                    continue
+                                if start_date is not None and msg_date < start_date:
+                                    self._emit(
+                                        f"[BUSCA GLOBAL] Atingida data anterior a {start_date:%d/%m/%Y} — "
+                                        "encerrando paginação."
+                                    )
+                                    break
                         seen_count += 1
                         if seen_count % 25 == 0:
                             self._emit_progress(
                                 seen_count,
-                                limit,
+                                limit if limit is not None else 0,
                                 f"Processando resultados ({len(results)} encontrado(s))...",
                             )
 
@@ -314,9 +343,13 @@ class GlobalSearchMixin:
             ) -> None:
                 nonlocal global_cooldown_until, last_download_at
                 try:
+                    conc_info = (
+                        f" (concorrência: {limiter.active} de máx. {limiter.current_limit})"
+                        if total > 1
+                        else ""
+                    )
                     self._emit(
-                        f"[{sr_item.channel_name}] ({idx_num}/{total}) Baixando '{safe_name_str}' "
-                        f"(ativos: {limiter.active}/{limiter.current_limit})..."
+                        f"[{sr_item.channel_name}] ({idx_num}/{total}) Baixando '{safe_name_str}'{conc_info}..."
                     )
                     progress_cb = self._make_download_progress_cb(
                         f"[{sr_item.channel_name}] {idx_num}/{total} {safe_name_str}"

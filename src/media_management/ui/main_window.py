@@ -280,19 +280,40 @@ class MediaManagementWindow(QMainWindow):
             self.apply_theme(nxt)
 
     def _on_suggestion_download_requested(self, item) -> None:
-        """Leva a sugestão sorteada para a aba Telegram e inicia o download."""
+        """Segue o mesmo fluxo de 'Buscar em Canais' para baixar o item do pool."""
         self._navigate_to(2)
+        search_tab = self.telegram_window.search_tab
+        if hasattr(self.telegram_window, "tabs"):
+            self.telegram_window.tabs.setCurrentWidget(search_tab)
         dest_dir = str(
-            getattr(self.telegram_window.search_tab, "dest_dir_edit", None).text()
-            if hasattr(self.telegram_window.search_tab, "dest_dir_edit")
-            else ""
+            search_tab.dest_dir_edit.text() if hasattr(search_tab, "dest_dir_edit") else ""
         ).strip()
-        if dest_dir and hasattr(self.telegram_window, "_start_search_download"):
-            self.telegram_window._start_search_download([item], dest_dir)
-        else:
-            self.telegram_window.prefill_global_search(item.filename)
-            self.tg_status_label.setText(
-                f"Telegram: sugestão '{item.filename}' carregada na busca (defina a pasta destino)."
+        if not dest_dir:
+            from PyQt6.QtWidgets import QFileDialog
+
+            chosen = QFileDialog.getExistingDirectory(
+                self, "Selecionar pasta de destino", dest_dir
+            )
+            if not chosen:
+                self.tg_status_label.setText(
+                    "Telegram: download cancelado (defina a pasta de destino)."
+                )
+                return
+            dest_dir = chosen
+            if hasattr(search_tab, "set_dest_dir"):
+                search_tab.set_dest_dir(dest_dir)
+            if hasattr(search_tab, "dest_dir_changed"):
+                search_tab.dest_dir_changed.emit(dest_dir)
+        self.tg_status_label.setText(f"Telegram: iniciando download de '{item.filename}'...")
+        self.suggestion_tab.status_lbl.setText(f"Iniciando download de '{item.filename}'...")
+        self.telegram_window._start_search_download([item], dest_dir)
+        active = getattr(self.telegram_window, "_active_worker", None)
+        if active is not None and hasattr(active, "progress_updated"):
+            active.progress_updated.connect(
+                lambda _cur, _tot, txt: self.tg_status_label.setText(f"Telegram: {txt}")
+            )
+            active.progress_updated.connect(
+                lambda _cur, _tot, txt: self.suggestion_tab.status_lbl.setText(txt)
             )
 
     def _on_telegram_download_completed(self, summary) -> None:

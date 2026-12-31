@@ -650,10 +650,20 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _start_search_download(self, results: list, dest_dir: str) -> None:
-        if self._active_worker is not None or not results:
+        if not results:
+            return
+        if self._active_worker is not None:
+            QMessageBox.information(
+                self,
+                "Download em andamento",
+                "Já existe uma operação do Telegram em execução. Aguarde concluir ou pare-a antes de baixar outro arquivo.",
+            )
             return
         if not self._validate_current_config():
             return
+        first_name = getattr(results[0], "filename", "arquivo")
+        self.search_tab.progress_bar.setRange(0, 0)
+        self.search_tab.status_label.setText(f"Iniciando download de '{first_name}'...")
         self.append_log(
             f"=== Baixando {len(results)} arquivo(s) da busca global para '{dest_dir}' ==="
         )
