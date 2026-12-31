@@ -34,7 +34,7 @@ class CalibreTab(QWidget):
         self,
         db: UnifiedDatabase,
         telegram_config_repo: TelegramConfigRepository,
-        on_pick_random_book: Callable[[], None],
+        on_pick_random_book: Optional[Callable[[], None]] = None,
         on_open_calibre_plugin: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
@@ -125,10 +125,7 @@ class CalibreTab(QWidget):
         btn_save = QPushButton("Salvar Configurações")
         btn_save.setObjectName("primaryButton")
         btn_save.clicked.connect(self.save_settings)
-        btn_pick = QPushButton("Sortear Livro Aleatório")
-        btn_pick.clicked.connect(self._on_pick_random_book)
         actions.addWidget(btn_save)
-        actions.addWidget(btn_pick)
         if self._on_open_calibre_plugin is not None:
             btn_plugin = QPushButton("Configurar Plugin Importador")
             btn_plugin.clicked.connect(self._on_open_calibre_plugin)

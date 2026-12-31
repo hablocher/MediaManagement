@@ -151,6 +151,22 @@ class FinderPickerTab(QWidget):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("Aleatório", "random")
         self.mode_combo.addItem("Sequencial", "sequential")
+        self.mode_combo.setItemData(
+            0,
+            "Completamente aleatório: sorteia qualquer arquivo elegível (mais rápido via índice SQLite).",
+            Qt.ItemDataRole.ToolTipRole,
+        )
+        self.mode_combo.setItemData(
+            1,
+            "Sequencial: em séries/coleções, escolhe sempre o menor número não lido "
+            "(ignorando prefixos definidos em 'Excluir prefixo:' e arquivos lidos).",
+            Qt.ItemDataRole.ToolTipRole,
+        )
+        self.mode_combo.setToolTip(
+            "Aleatório: sorteia qualquer arquivo (mais rápido).\n"
+            "Sequencial: escolhe o menor número não lido da coleção "
+            "(ignorando prefixos definidos em 'Excluir prefixo:' e arquivos marcados como lidos)."
+        )
         opts_layout.addWidget(self.mode_combo)
 
         opts_layout.addWidget(QLabel("Palavras-chave:"))

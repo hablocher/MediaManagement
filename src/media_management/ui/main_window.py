@@ -130,6 +130,7 @@ class MediaManagementWindow(QMainWindow):
         super().__init__()
         configure_logging()
         self.setWindowTitle("MediaManagement")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.resize(1380, 860)
         self._is_dark_theme = True
         self._progress_connected_worker = None
@@ -244,6 +245,9 @@ class MediaManagementWindow(QMainWindow):
         # Atalho Esc para sair com confirmação quando houver download ativo
         self._esc_shortcut = QShortcut(QKeySequence("Esc"), self)
         self._esc_shortcut.activated.connect(self.request_exit)
+        # Atalho F11 para alternar tela cheia caso necessário
+        self._fs_shortcut = QShortcut(QKeySequence("F11"), self)
+        self._fs_shortcut.activated.connect(self._toggle_fullscreen)
 
         saved_page = int(self.unified_db.finder.get_setting("ui_last_page", 0) or 0)
         if not (0 <= saved_page < self.stack.count()):
@@ -373,6 +377,12 @@ class MediaManagementWindow(QMainWindow):
     def _pick_calibre_from_tab(self) -> None:
         self._navigate_to(0)
         self.picker_tab._on_pick_calibre_book()
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showMaximized()
+        else:
+            self.showFullScreen()
 
     def request_exit(self) -> None:
         """Encerra a aplicação com segurança (confirma se houver download ativo)."""
@@ -593,7 +603,7 @@ def main() -> int:
     app.setApplicationName("MediaManagement")
     app.setStyleSheet(get_theme_stylesheet("dark"))
     window = MediaManagementWindow()
-    window.show()
+    window.showFullScreen()
     return app.exec()
 
 

@@ -547,10 +547,15 @@ def select_file_with_sequence_logic(folders: List[str], exclude_prefix: str = "_
         folder_sequences = analyze_folder_sequence(selected_folder, exclude_prefix, keywords, keywords_match_all, ignored_extensions)
         
         if folder_sequences:
-            # O arquivo aleatório faz parte de uma sequência!
-            # Vamos buscar o primeiro não lido da sequência
-            temp_tracker = SequentialFileTracker()
-            seq_result = get_next_unread_file(folder_sequences, temp_tracker, keywords, keywords_match_all)
+            # Prefere o menor número não lido DA MESMA coleção do arquivo sorteado
+            selected_norm = str(Path(selected)).lower()
+            matching_seq = [
+                s
+                for s in folder_sequences
+                if any(str(Path(fi['path'])).lower() == selected_norm for fi in s.get('files', []))
+            ]
+            target_sequences = matching_seq if matching_seq else folder_sequences
+            seq_result = get_next_unread_file(target_sequences, tracker, keywords, keywords_match_all)
             
             if seq_result:
                 # Encontrou um arquivo não lido anterior na sequência

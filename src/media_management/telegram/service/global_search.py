@@ -6,10 +6,39 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
+
+_SUBTITLE_EXTS = {".srt", ".sub", ".ass", ".ssa", ".vtt"}
+
+
+def _move_file_no_overwrite(src_path: str, target_dir: str) -> Optional[str]:
+    """Move ``src_path`` para ``target_dir`` sem sobrescrever arquivos existentes."""
+    src = Path(src_path)
+    dst_dir = Path(target_dir)
+    if not src.is_file() or not target_dir:
+        return None
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst = dst_dir / src.name
+    if dst.exists():
+        return None
+    shutil.move(str(src), str(dst))
+    return str(dst)
+
+
+def _match_subtitle_stem(video_stem: str, candidate_name: str) -> bool:
+    """Confere se ``candidate_name`` é uma legenda correspondente a ``video_stem``."""
+    cand = Path(candidate_name)
+    if cand.suffix.lower() not in _SUBTITLE_EXTS:
+        return False
+    v_norm = normalize_text(video_stem)
+    c_norm = normalize_text(cand.stem)
+    if not v_norm or not c_norm:
+        return False
+    return c_norm == v_norm or c_norm.startswith(v_norm) or v_norm.startswith(c_norm)
 
 _log = logging.getLogger(__name__)
 
@@ -530,8 +559,118 @@ class GlobalSearchMixin:
                         rec_status = "downloaded_only"
                         rec_details = f"Canal: {sr_item.channel_name} | Salvo em {path}"
                         calibre_id = None
-                        if (
-                            detect_media_type(Path(safe_name_str)) == "book"
+                        media_kind = detect_media_type(Path(safe_name_str))
+                        if media_kind == "movie":
+                            video_stem = Path(safe_name_str).stem
+                            sub_path: Optional[str] = None
+                            entity = entity_cache.get(sr_item.channel_id)
+                            if entity is not None and not (cancel_event and cancel_event.is_set()):
+                                try:
+                                    sub_msg = None
+                                    sub_name = ""
+                                    sub_size = 0
+                                    adj_ids = [
+                                        i
+                                        for i in (
+                                            sr_item.message_id - 2,
+                                            sr_item.message_id - 1,
+                                            sr_item.message_id + 1,
+                                            sr_item.message_id + 2,
+                                        )
+                                        if i > 0
+                                    ]
+                                    adj_msgs = await client.get_messages(entity, ids=adj_ids)
+                                    if not isinstance(adj_msgs, list):
+                                        adj_msgs = [adj_msgs]
+                                    for m in adj_msgs:
+                                        if m is None:
+                                            continue
+                                        di = self._extract_document_info(m)
+                                        if di and _match_subtitle_stem(video_stem, di[0]):
+                                            sub_msg, sub_name, sub_size = m, di[0], int(di[2] or 0)
+                                            break
+                                    if sub_msg is None:
+                                        short_q = video_stem[:40].replace(".", " ").strip()
+                                        if short_q:
+                                            async for m in client.iter_messages(
+                                                entity,
+                                                search=short_q,
+                                                filter=InputMessagesFilterDocument(),
+                                                limit=10,
+                                            ):
+                                                di = self._extract_document_info(m)
+                                                if di and _match_subtitle_stem(video_stem, di[0]):
+                                                    sub_msg, sub_name, sub_size = m, di[0], int(di[2] or 0)
+                                                    break
+                                    if sub_msg is not None and sub_name:
+                                        safe_sub = sanitize_filename(sub_name)
+                                        sub_target = os.path.join(dest_dir, safe_sub)
+                                        sub_part = f"{sub_target}.part"
+                                        self._emit(
+                                            f"[{sr_item.channel_name}] Legenda encontrada — baixando '{safe_sub}'..."
+                                        )
+                                        sub_cb = self._make_download_progress_cb(
+                                            f"[{sr_item.channel_name}] Legenda {safe_sub}"
+                                        )
+                                        sub_path = await self._download_media_atomic(
+                                            message=sub_msg,
+                                            target_path=sub_target,
+                                            part_path=sub_part,
+                                            expected_size=sub_size,
+                                            progress_cb=sub_cb,
+                                            log_prefix=f"[{sr_item.channel_name}]",
+                                            summary=summary,
+                                            cancel_event=cancel_event,
+                                            limiter=limiter,
+                                            cooldown_state=cooldown_state,
+                                        )
+                                        if sub_path:
+                                            self._emit(
+                                                f"[{sr_item.channel_name}] Legenda salva em '{sub_path}'."
+                                            )
+                                except Exception as sub_exc:
+                                    _log.warning("Falha ao buscar/baixar legenda para %s: %s", safe_name_str, sub_exc)
+
+                            # Move vídeo (e legenda, se baixada) para a biblioteca padrão de Filmes/Séries/Desenhos
+                            from media_management.finder.video_classifier import classify_video
+
+                            vkind = classify_video(
+                                safe_name_str, channel_name=sr_item.channel_name
+                            ).kind
+                            target_key = (
+                                "cartoon_library_path"
+                                if vkind == "cartoon"
+                                else ("series_library_path" if vkind == "series" else "movie_library_path")
+                            )
+                            lib_root = ""
+                            try:
+                                row = self.state.db._conn.execute(
+                                    "SELECT value FROM settings WHERE key = ?",
+                                    (target_key,),
+                                ).fetchone()
+                                if row and row[0]:
+                                    import json as _json
+
+                                    parsed = _json.loads(row[0])
+                                    lib_root = str(parsed if isinstance(parsed, str) else row[0]).strip()
+                            except Exception:
+                                lib_root = ""
+                            if lib_root:
+                                moved_vid = _move_file_no_overwrite(path, lib_root)
+                                if moved_vid:
+                                    path = moved_vid
+                                    self._emit(
+                                        f"[{sr_item.channel_name}] Vídeo movido para '{moved_vid}'."
+                                    )
+                                    rec_details = f"Canal: {sr_item.channel_name} | Movido para {moved_vid}"
+                                if sub_path:
+                                    moved_sub = _move_file_no_overwrite(sub_path, lib_root)
+                                    if moved_sub:
+                                        self._emit(
+                                            f"[{sr_item.channel_name}] Legenda movida para '{moved_sub}'."
+                                        )
+                        elif (
+                            media_kind == "book"
                             and self.config.calibre_library_path
                         ):
                             self._emit(
