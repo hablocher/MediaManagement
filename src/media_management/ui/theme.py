@@ -119,6 +119,18 @@ QMenu::item:selected {
     color: #ffffff;
 }
 
+QLabel#originBadge {
+    color: #89b4fa;
+    font-size: 11px;
+}
+
+QLabel#sectionHeader {
+    color: #89b4fa;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 6px 2px 2px 2px;
+}
+
 QPushButton#miniButton {
     padding: 2px 6px;
     min-width: 24px;
@@ -308,6 +320,18 @@ QPushButton#successButton {
     background-color: #16a34a;
     border-color: #15803d;
     color: #ffffff;
+}
+
+QLabel#originBadge {
+    color: #89b4fa;
+    font-size: 11px;
+}
+
+QLabel#sectionHeader {
+    color: #89b4fa;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 6px 2px 2px 2px;
 }
 
 QPushButton#miniButton {

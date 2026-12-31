@@ -10,7 +10,7 @@ import tempfile
 import shutil
 
 from .cache_manager import CacheManager
-from .security import safe_extract_rar, safe_extract_zip, safe_extract_zip_member
+from media_management.security import safe_extract_rar, safe_extract_zip, safe_extract_zip_member
 
 
 def _load_ignored_folders(ignored_folders: Optional[List[str]]) -> set:

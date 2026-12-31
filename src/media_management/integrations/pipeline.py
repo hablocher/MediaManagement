@@ -275,6 +275,27 @@ def list_unified_library(
             )
             seen_paths.add(key)
 
+    if source_filter in {"all", "calibre"}:
+        calibre_dir_raw = str(db.finder.get_setting("calibre_library_path", "") or "").strip()
+        if calibre_dir_raw:
+            from media_management.calibre.picker import list_calibre_books
+
+            for book in list_calibre_books(calibre_dir_raw, query=query, limit=limit):
+                fpath = str(book["file_path"])
+                if fpath in seen_paths:
+                    continue
+                p = Path(fpath)
+                items.append(
+                    {
+                        "path": fpath,
+                        "name": f"{book['title']} — {book['author']}",
+                        "source": "Calibre",
+                        "is_favorite": fpath in fav_map,
+                        "is_read": (str(p.parent), p.name) in read_pairs,
+                    }
+                )
+                seen_paths.add(fpath)
+
     return items[:limit]
 
 

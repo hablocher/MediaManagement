@@ -7,7 +7,7 @@ import winreg
 from pathlib import Path
 from typing import Dict, Optional
 
-from media_management.finder.security import is_safe_extension
+from media_management.security import is_safe_extension
 
 
 def get_default_app_info(file_path: str) -> Dict[str, str]:

@@ -45,7 +45,7 @@ class CalibreImporterPlugin(PostDownloadPlugin):
                 reason=msg,
             )
 
-        from media_management.telegram.calibre_service import CalibreService
+        from media_management.calibre.service import CalibreService
 
         calibredb = str(ctx.config.get("calibredb_path", "calibredb") or "calibredb")
         service = CalibreService(calibredb_path=calibredb, library_path=library_path)

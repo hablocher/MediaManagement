@@ -152,7 +152,8 @@ class SettingsTab(QWidget):
         form_container.addWidget(sched_group)
 
         # --- Grupo Calibre ---
-        cal_group = QGroupBox("Executáveis e Log do Calibre")
+        self.cal_group = QGroupBox("Executáveis e Log do Calibre")
+        cal_group = self.cal_group
         cal_form = QFormLayout(cal_group)
         cal_form.setSpacing(8)
 

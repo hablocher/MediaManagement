@@ -42,9 +42,15 @@ from media_management.ui.telegram_tabs.table_utils import enable_cell_copy_menu
 class ChannelConfigDialog(QDialog):
     """Diálogo para criar ou editar a configuração individual de um canal."""
 
-    def __init__(self, channel: ChannelConfig, parent=None) -> None:
+    def __init__(
+        self,
+        channel: ChannelConfig,
+        parent=None,
+        calibre_libraries: Optional[List[dict]] = None,
+    ) -> None:
         super().__init__(parent)
         self._channel = channel
+        self._calibre_libraries: List[dict] = list(calibre_libraries or [])
         self.setWindowTitle(f"Configurar Canal — {channel.name}")
         self.resize(620, 580)
         self._build_ui()
@@ -100,15 +106,34 @@ class ChannelConfigDialog(QDialog):
         self.import_to_calibre_check.toggled.connect(self._toggle_calibre_fields)
         form.addRow("", self.import_to_calibre_check)
 
-        cal_row = QHBoxLayout()
+        cal_container = QVBoxLayout()
+        cal_container.setContentsMargins(0, 0, 0, 0)
+        cal_container.setSpacing(4)
+        self.calibre_combo = QComboBox()
+        self.calibre_combo.addItem("(Selecionar biblioteca cadastrada...)", "")
+        for lib in self._calibre_libraries:
+            name = str(lib.get("name") or lib.get("path") or "")
+            path = str(lib.get("path") or "")
+            if path:
+                self.calibre_combo.addItem(f"{name} — {path}", path)
+        self.calibre_combo.currentIndexChanged.connect(self._on_calibre_combo_changed)
+        cal_container.addWidget(self.calibre_combo)
+
         self.calibre_path_edit = QLineEdit(self._channel.calibre_library_path)
+        self.calibre_path_edit.hide()
         self.calibre_browse_btn = QPushButton("Procurar...")
-        self.calibre_browse_btn.clicked.connect(
-            lambda: self._browse_folder(self.calibre_path_edit, "Biblioteca Calibre do canal")
-        )
-        cal_row.addWidget(self.calibre_path_edit, 1)
-        cal_row.addWidget(self.calibre_browse_btn)
-        form.addRow("Biblioteca Calibre:", cal_row)
+        self.calibre_browse_btn.hide()
+        if self._calibre_libraries:
+            match_idx = self.calibre_combo.findData(self._channel.calibre_library_path)
+            if match_idx >= 0:
+                self.calibre_combo.setCurrentIndex(match_idx)
+        elif self._channel.calibre_library_path:
+            # Preserva biblioteca já configurada mesmo antes de cadastrar na aba Calibre
+            self.calibre_combo.addItem(
+                self._channel.calibre_library_path, self._channel.calibre_library_path
+            )
+            self.calibre_combo.setCurrentIndex(self.calibre_combo.count() - 1)
+        form.addRow("Biblioteca Calibre:", cal_container)
         self._toggle_calibre_fields(self._channel.import_to_calibre)
 
         layout.addWidget(form_group)
@@ -221,9 +246,16 @@ class ChannelConfigDialog(QDialog):
         for cb in self._category_checkboxes.get(category_name, []):
             cb.setChecked(checked)
 
+    def _on_calibre_combo_changed(self) -> None:
+        selected = str(self.calibre_combo.currentData() or "")
+        if selected:
+            self.calibre_path_edit.setText(selected)
+
     def _toggle_calibre_fields(self, checked: bool) -> None:
         self.calibre_path_edit.setEnabled(checked)
         self.calibre_browse_btn.setEnabled(checked)
+        if hasattr(self, "calibre_combo"):
+            self.calibre_combo.setEnabled(checked)
 
     def _browse_folder(self, edit: QLineEdit, title: str) -> None:
         folder = QFileDialog.getExistingDirectory(self, title, edit.text().strip())
@@ -400,6 +432,7 @@ class ChannelsTab(QWidget):
         super().__init__(parent)
         self._base_config = base_config
         self._channels: List[ChannelConfig] = []
+        self._calibre_libraries: List[dict] = []
         self._updating_table = False
         self._build_ui()
 
@@ -513,12 +546,16 @@ class ChannelsTab(QWidget):
         ch.enabled = item.checkState() == Qt.CheckState.Checked
         self.channel_saved.emit(ch)
 
+    def set_calibre_libraries(self, libraries: List[dict]) -> None:
+        """Atualiza a lista de bibliotecas Calibre disponíveis nos canais."""
+        self._calibre_libraries = list(libraries or [])
+
     def _on_edit_clicked(self) -> None:
         ch = self._selected_channel()
         if ch is None:
             QMessageBox.information(self, "Canais", "Selecione um canal para editar.")
             return
-        dlg = ChannelConfigDialog(ch, parent=self)
+        dlg = ChannelConfigDialog(ch, parent=self, calibre_libraries=self._calibre_libraries)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.channel_saved.emit(dlg.build_channel_config())
 
@@ -565,7 +602,9 @@ class ChannelsTab(QWidget):
         cid = int(chosen["channel_id"])
         existing = next((c for c in self._channels if c.channel_id == cid), None)
         if existing is not None:
-            cfg_dlg = ChannelConfigDialog(existing, parent=self)
+            cfg_dlg = ChannelConfigDialog(
+                existing, parent=self, calibre_libraries=self._calibre_libraries
+            )
             if cfg_dlg.exec() == QDialog.DialogCode.Accepted:
                 self.channel_saved.emit(cfg_dlg.build_channel_config())
             return
@@ -590,6 +629,8 @@ class ChannelsTab(QWidget):
             import_to_calibre=True,
             calibre_library_path=self._base_config.calibre_library_path,
         )
-        cfg_dlg = ChannelConfigDialog(template, parent=self)
+        cfg_dlg = ChannelConfigDialog(
+            template, parent=self, calibre_libraries=self._calibre_libraries
+        )
         if cfg_dlg.exec() == QDialog.DialogCode.Accepted:
             self.channel_saved.emit(cfg_dlg.build_channel_config())

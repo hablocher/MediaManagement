@@ -10,7 +10,7 @@ from media_management.finder.file_picker import (
     collect_files,
     get_temp_extraction_dir,
 )
-from media_management.finder.security import safe_extract_rar, safe_extract_zip
+from media_management.security import safe_extract_rar, safe_extract_zip
 
 
 class SequentialFileTracker:

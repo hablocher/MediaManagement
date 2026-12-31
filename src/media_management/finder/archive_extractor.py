@@ -10,7 +10,7 @@ from typing import Optional, Tuple, Callable
 import rarfile
 from PIL import Image
 
-from .security import MAX_IMAGE_ENTRY_BYTES
+from media_management.security import MAX_IMAGE_ENTRY_BYTES
 
 # Configurar UnRAR automaticamente
 def _setup_unrar():

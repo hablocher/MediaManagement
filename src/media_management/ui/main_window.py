@@ -56,6 +56,14 @@ class MediaManagementWindow(QMainWindow):
         resolved_ini = Path(config_ini_path) if config_ini_path else get_default_config_ini_path()
 
         self.unified_db = UnifiedDatabase(resolved_db)
+        saved_dark = self.unified_db.finder.get_setting("ui_dark_theme", True)
+        self._is_dark_theme = bool(saved_dark)
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(get_stylesheet(dark=self._is_dark_theme))
+        saved_w = int(self.unified_db.finder.get_setting("ui_window_width", 1380) or 1380)
+        saved_h = int(self.unified_db.finder.get_setting("ui_window_height", 860) or 860)
+        self.resize(max(960, saved_w), max(640, saved_h))
         self.finder_config = create_finder_config_manager(self.unified_db)
         self.telegram_config_repo = create_telegram_config_repo(
             config_ini_path=resolved_ini,
@@ -67,18 +75,24 @@ class MediaManagementWindow(QMainWindow):
         self.plugin_manager.register(CalibreImporterPlugin(), enabled_by_default=True, priority=10)
         self.plugin_manager.register(SmartOrganizerPlugin(), enabled_by_default=True, priority=20)
 
-        # Módulos principais
+        # Módulos principais (QMainWindow embutido precisa de WindowType.Widget)
         self.telegram_window = TelegramMainWindow(self.telegram_config_repo)
-        self.picker_tab = FinderPickerTab(self.unified_db, self.finder_config, parent=self)
-        self.library_tab = FinderLibraryTab(self.unified_db, parent=self)
-        self.plugins_tab = PluginsTab(self.plugin_manager, parent=self)
+        self.telegram_window.setWindowFlags(Qt.WindowType.Widget)
+        self.telegram_window.setAutoFillBackground(True)
+        # Executáveis do Calibre são gerenciados exclusivamente na aba dedicada 'Calibre'
+        if hasattr(self.telegram_window.settings_tab, "cal_group"):
+            self.telegram_window.settings_tab.cal_group.setVisible(False)
+        self.picker_tab = FinderPickerTab(self.unified_db, self.finder_config, parent=self.stack if hasattr(self, "stack") else None)
+        self.library_tab = FinderLibraryTab(self.unified_db)
+        self.plugins_tab = PluginsTab(self.plugin_manager)
         self.calibre_tab = CalibreTab(
             db=self.unified_db,
             telegram_config_repo=self.telegram_config_repo,
             on_pick_random_book=self._pick_calibre_from_tab,
             on_open_calibre_plugin=lambda: self._navigate_to(4),
-            parent=self,
         )
+        for page in (self.picker_tab, self.library_tab, self.plugins_tab, self.calibre_tab):
+            page.setAutoFillBackground(True)
 
         # Shell: barra lateral + pilha de páginas (sem abas aninhadas)
         central = QWidget()
@@ -102,6 +116,12 @@ class MediaManagementWindow(QMainWindow):
         self._build_status_bar()
 
         # Integrações bidirecionais
+        self.calibre_tab.libraries_changed.connect(
+            self.telegram_window.channels_tab.set_calibre_libraries
+        )
+        self.telegram_window.channels_tab.set_calibre_libraries(
+            self.calibre_tab.get_libraries()
+        )
         self.telegram_window.download_completed.connect(self._on_telegram_download_completed)
         self.picker_tab.search_in_telegram_requested.connect(self._on_search_in_telegram)
         self.picker_tab.status_changed.connect(self._on_finder_status_changed)
@@ -111,7 +131,11 @@ class MediaManagementWindow(QMainWindow):
         self._esc_shortcut = QShortcut(QKeySequence("Esc"), self)
         self._esc_shortcut.activated.connect(self.request_exit)
 
-        self._navigate_to(0)
+        saved_page = int(self.unified_db.finder.get_setting("ui_last_page", 0) or 0)
+        if not (0 <= saved_page < self.stack.count()):
+            saved_page = 0
+        self.picker_tab.set_dark_theme_flag(self._is_dark_theme)
+        self._navigate_to(saved_page)
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -164,12 +188,17 @@ class MediaManagementWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         for i, btn in enumerate(self._nav_buttons):
             btn.setChecked(i == index)
+        for i in range(self.stack.count()):
+            w = self.stack.widget(i)
+            if w is not None:
+                w.setVisible(i == index)
         if index == 1:
             self.library_tab.refresh_all()
         elif index == 3:
             self.calibre_tab.load_settings()
         elif index == 4:
             self.plugins_tab.refresh_all()
+        self.stack.update()
 
     def _pick_calibre_from_tab(self) -> None:
         self._navigate_to(0)
@@ -205,6 +234,7 @@ class MediaManagementWindow(QMainWindow):
         if app is None:
             return
         self._is_dark_theme = not self._is_dark_theme
+        self.unified_db.finder.set_setting("ui_dark_theme", self._is_dark_theme)
         app.setStyleSheet(get_stylesheet(dark=self._is_dark_theme))
         self.picker_tab.set_dark_theme_flag(self._is_dark_theme)
 
@@ -253,10 +283,6 @@ class MediaManagementWindow(QMainWindow):
         self.tg_status_label.setText(f"Telegram: busca preenchida — '{query}'")
 
     def _on_open_in_finder(self, file_path: str) -> None:
-        # Atalho Esc para sair com confirmação quando houver download ativo
-        self._esc_shortcut = QShortcut(QKeySequence("Esc"), self)
-        self._esc_shortcut.activated.connect(self.request_exit)
-
         self._navigate_to(0)
         self.picker_tab.open_file_from_telegram(file_path)
 
@@ -282,6 +308,17 @@ class MediaManagementWindow(QMainWindow):
         dlg.exec()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        try:
+            self.unified_db.finder.set_many_settings(
+                {
+                    "ui_dark_theme": self._is_dark_theme,
+                    "ui_last_page": self.stack.currentIndex(),
+                    "ui_window_width": self.width(),
+                    "ui_window_height": self.height(),
+                }
+            )
+        except Exception:
+            pass
         self.unified_db.close()
         super().closeEvent(event)
 

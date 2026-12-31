@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
 
 from media_management.database import UnifiedDatabase
 from media_management.finder.archive_extractor import ArchiveExtractor
-from media_management.finder.calibre_picker import pick_random_calibre_book
+from media_management.calibre.picker import pick_random_calibre_book
 from media_management.finder.config_manager import ConfigManager
 from media_management.finder.file_picker import open_folder, pick_random_file_with_zip_support
 from media_management.finder.library_service import LibraryService
@@ -45,6 +45,7 @@ from media_management.integrations.pipeline import (
     get_telegram_origin_for_file,
 )
 from media_management.paths import get_assets_dir
+from media_management.plugins.base import detect_media_type
 
 from .helpers import open_path_default, parse_csv_list
 from .panels import (
@@ -194,6 +195,14 @@ class _PreviewWorker(QThread):
         if not path.exists():
             self.preview_ready.emit(self.file_path, None, f"Arquivo inacessível:\n{path.name}")
             return
+        # Para livros do Calibre (ou pastas com cover.jpg), prioriza a capa real
+        # em vez de extrair a primeira imagem interna de um EPUB/ZIP.
+        sibling_cover = path.parent / "cover.jpg"
+        if path.suffix.lower() in {".epub", ".mobi", ".azw", ".azw3", ".fb2", ".lit", ".pdf"} and sibling_cover.exists():
+            pixmap = QPixmap(str(sibling_cover))
+            if not pixmap.isNull():
+                self.preview_ready.emit(self.file_path, pixmap, "")
+                return
         ext = path.suffix.lower()
         if ext in _IMAGE_EXTS:
             pixmap = QPixmap(self.file_path)
@@ -399,7 +408,7 @@ class FinderPickerTab(QWidget):
         self.selected_label.setWordWrap(True)
         log_layout.addWidget(self.selected_label)
         self.origin_label = QLabel("")
-        self.origin_label.setStyleSheet("color: #89b4fa; font-size: 11px;")
+        self.origin_label.setObjectName("originBadge")
         self.origin_label.setWordWrap(True)
         self.origin_label.hide()
         log_layout.addWidget(self.origin_label)
@@ -425,9 +434,24 @@ class FinderPickerTab(QWidget):
         preview_layout.addWidget(self.preview_caption)
         splitter.addWidget(preview_group)
 
-        # Painel de Histórico com botões numerados + menu "..."
+        # Painel de Histórico categorizado (Quadrinhos, Filmes, Livros, Outros)
         history_group = QGroupBox("Histórico")
         history_layout = QVBoxLayout(history_group)
+        hist_filter_row = QHBoxLayout()
+        hist_filter_row.addWidget(QLabel("Categoria:"))
+        self.history_cat_combo = QComboBox()
+        for label, key in (
+            ("Todos", "all"),
+            ("Quadrinhos", "comic"),
+            ("Filmes", "movie"),
+            ("Livros", "book"),
+            ("Outros", "other"),
+        ):
+            self.history_cat_combo.addItem(label, key)
+        self.history_cat_combo.currentIndexChanged.connect(self._refresh_history)
+        hist_filter_row.addWidget(self.history_cat_combo, stretch=1)
+        history_layout.addLayout(hist_filter_row)
+
         self.history_scroll = QScrollArea()
         self.history_scroll.setWidgetResizable(True)
         self.history_container = QWidget()
@@ -476,11 +500,6 @@ class FinderPickerTab(QWidget):
 
         root_layout.addWidget(self.tabs, stretch=1)
 
-        # Barra de status
-        self.status_label = QLabel("Pronto")
-        self.status_label.setStyleSheet("color: #2ecc71; font-weight: bold;")
-        root_layout.addWidget(self.status_label)
-
     # ---------- Configuração e Log ----------
 
     def _apply_log_font(self) -> None:
@@ -511,9 +530,6 @@ class FinderPickerTab(QWidget):
         self.log_box.append(f'<span style="color:{color}">[{ts}] {escaped}</span>')
 
     def _set_status(self, text: str, level: str = "success") -> None:
-        colors = {"success": "#2ecc71", "warning": "#f39c12", "error": "#e74c3c", "info": "#5dade2"}
-        self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {colors.get(level, '#2ecc71')}; font-weight: bold;")
         self.status_changed.emit(text, level)
 
     def _load_state(self) -> None:
@@ -699,7 +715,7 @@ class FinderPickerTab(QWidget):
             limit = 30
 
         self._set_current_file(chosen)
-        self.db.finder.add_history(chosen, limit=limit)
+        self.db.finder.add_history(chosen, limit=limit * 4)
         self.library.record_file_opened(chosen)
         self._refresh_history()
         self._append_log(f"Selecionado: {chosen}", "success")
@@ -793,7 +809,7 @@ class FinderPickerTab(QWidget):
             self.preview_label.setText(caption or Path(path).name)
             self.preview_caption.setText("")
 
-    # ---------- Histórico numerado com menu "..." ----------
+    # ---------- Histórico categorizado com menu "..." ----------
 
     def _refresh_history(self) -> None:
         while self.history_items_layout.count():
@@ -808,51 +824,93 @@ class FinderPickerTab(QWidget):
         except (TypeError, ValueError):
             limit = 30
 
-        history = self.db.finder.get_history(limit=limit)
-        for idx, file_path in enumerate(history, start=1):
-            row = QWidget()
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(4)
+        history = self.db.finder.get_history(limit=limit * 4)
+        categories = [
+            ("comic", "Quadrinhos"),
+            ("movie", "Filmes"),
+            ("book", "Livros"),
+            ("other", "Outros"),
+        ]
+        grouped: Dict[str, List[str]] = {k: [] for k, _ in categories}
+        for file_path in history:
+            cat_key = detect_media_type(Path(file_path))
+            if len(grouped[cat_key]) < limit:
+                grouped[cat_key].append(file_path)
 
-            name = Path(file_path).name
-            display = name if len(name) <= 44 else name[:41] + "..."
-            btn_item = QPushButton(f"{idx}. {display.replace('&', '&&')}")
-            btn_item.setToolTip(file_path)
-            btn_item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn_item.clicked.connect(lambda _chk=False, p=file_path: self._open_and_select(p))
-            row_layout.addWidget(btn_item, stretch=1)
+        total_shown = sum(len(v) for v in grouped.values())
+        # Atualiza contagens no seletor sem disparar recursão
+        selected_key = str(self.history_cat_combo.currentData() or "all")
+        self.history_cat_combo.blockSignals(True)
+        self.history_cat_combo.setItemText(0, f"Todos ({total_shown})")
+        for idx_cat, (key, label) in enumerate(categories, start=1):
+            self.history_cat_combo.setItemText(idx_cat, f"{label} ({len(grouped[key])})")
+        self.history_cat_combo.blockSignals(False)
 
-            btn_menu = QToolButton()
-            btn_menu.setText("...")
-            btn_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            menu = QMenu(btn_menu)
+        to_render = (
+            [(k, lbl) for k, lbl in categories if grouped[k]]
+            if selected_key == "all"
+            else [(k, lbl) for k, lbl in categories if k == selected_key]
+        )
+        if not any(grouped[k] for k, _ in to_render):
+            empty_lbl = QLabel("Nenhum item nesta categoria.")
+            empty_lbl.setObjectName("pageSubtitle")
+            empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.history_items_layout.addWidget(empty_lbl)
+            self.history_items_layout.addStretch()
+            return
 
-            act_open = QAction("Abrir arquivo", menu)
-            act_open.triggered.connect(lambda _chk=False, p=file_path: self._open_and_select(p))
-            menu.addAction(act_open)
+        for key, label in to_render:
+            items_in_cat = grouped[key]
+            if not items_in_cat:
+                continue
+            header = QLabel(f"{label} ({len(items_in_cat)})")
+            header.setObjectName("sectionHeader")
+            self.history_items_layout.addWidget(header)
 
-            act_folder = QAction("Abrir pasta", menu)
-            act_folder.triggered.connect(lambda _chk=False, p=file_path: open_folder(p))
-            menu.addAction(act_folder)
+            for idx, file_path in enumerate(items_in_cat, start=1):
+                row = QWidget()
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(0, 0, 0, 0)
+                row_layout.setSpacing(4)
 
-            act_read = QAction("Marcar como lido", menu)
-            act_read.triggered.connect(lambda _chk=False, p=file_path: self._mark_path_read(p))
-            menu.addAction(act_read)
+                name = Path(file_path).name
+                display = name if len(name) <= 44 else name[:41] + "..."
+                btn_item = QPushButton(f"{idx}. {display.replace('&', '&&')}")
+                btn_item.setToolTip(file_path)
+                btn_item.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                btn_item.clicked.connect(lambda _chk=False, p=file_path: self._open_and_select(p))
+                row_layout.addWidget(btn_item, stretch=1)
 
-            act_fav = QAction("Favoritar / Desfavoritar", menu)
-            act_fav.triggered.connect(lambda _chk=False, p=file_path: self._toggle_path_fav(p))
-            menu.addAction(act_fav)
+                btn_menu = QToolButton()
+                btn_menu.setText("...")
+                btn_menu.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+                menu = QMenu(btn_menu)
 
-            act_copy = QAction("Copiar caminho", menu)
-            act_copy.triggered.connect(
-                lambda _chk=False, p=file_path: QApplication.clipboard().setText(p)
-            )
-            menu.addAction(act_copy)
+                act_open = QAction("Abrir arquivo", menu)
+                act_open.triggered.connect(lambda _chk=False, p=file_path: self._open_and_select(p))
+                menu.addAction(act_open)
 
-            btn_menu.setMenu(menu)
-            row_layout.addWidget(btn_menu)
-            self.history_items_layout.addWidget(row)
+                act_folder = QAction("Abrir pasta", menu)
+                act_folder.triggered.connect(lambda _chk=False, p=file_path: open_folder(p))
+                menu.addAction(act_folder)
+
+                act_read = QAction("Marcar como lido", menu)
+                act_read.triggered.connect(lambda _chk=False, p=file_path: self._mark_path_read(p))
+                menu.addAction(act_read)
+
+                act_fav = QAction("Favoritar / Desfavoritar", menu)
+                act_fav.triggered.connect(lambda _chk=False, p=file_path: self._toggle_path_fav(p))
+                menu.addAction(act_fav)
+
+                act_copy = QAction("Copiar caminho", menu)
+                act_copy.triggered.connect(
+                    lambda _chk=False, p=file_path: QApplication.clipboard().setText(p)
+                )
+                menu.addAction(act_copy)
+
+                btn_menu.setMenu(menu)
+                row_layout.addWidget(btn_menu)
+                self.history_items_layout.addWidget(row)
 
         self.history_items_layout.addStretch()
 
@@ -891,7 +949,7 @@ class FinderPickerTab(QWidget):
             limit = max(1, min(50, int(cfg.get("history_limit", 30))))
         except (TypeError, ValueError):
             limit = 30
-        self.db.finder.add_history(book["file_path"], limit=limit)
+        self.db.finder.add_history(book["file_path"], limit=limit * 4)
         self.library.record_file_opened(book["file_path"])
         self._refresh_history()
         cover = book.get("cover_path")

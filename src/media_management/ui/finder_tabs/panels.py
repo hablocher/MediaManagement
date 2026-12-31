@@ -65,7 +65,7 @@ class AdvancedSettingsPanel(QWidget):
         layout.addWidget(hint_prefix)
 
         row_hist = QHBoxLayout()
-        row_hist.addWidget(QLabel("Limite do histórico (1–50):"))
+        row_hist.addWidget(QLabel("Limite do histórico por categoria (1–50):"))
         self.history_limit_spin = QSpinBox()
         self.history_limit_spin.setRange(1, 50)
         row_hist.addWidget(self.history_limit_spin)

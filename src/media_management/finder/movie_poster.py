@@ -18,7 +18,7 @@ from PIL import Image
 from io import BytesIO
 from pathlib import Path
 
-from .security import MAX_POSTER_DOWNLOAD_BYTES, validate_poster_path
+from media_management.security import MAX_POSTER_DOWNLOAD_BYTES, validate_poster_path
 
 
 class MoviePosterFetcher:

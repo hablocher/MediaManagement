@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -107,6 +108,8 @@ class PluginsTab(QWidget):
         btn_approve = QPushButton("Aprovar e Mover")
         btn_approve.setObjectName("primaryButton")
         btn_approve.clicked.connect(self._approve_review)
+        btn_choose_dir = QPushButton("Escolher pasta...")
+        btn_choose_dir.clicked.connect(self._choose_folder_and_move)
         btn_ignore = QPushButton("Ignorar")
         btn_ignore.clicked.connect(self._ignore_review)
         btn_open_src = QPushButton("Abrir pasta de origem")
@@ -114,6 +117,7 @@ class PluginsTab(QWidget):
         btn_r_refresh = QPushButton("Atualizar")
         btn_r_refresh.clicked.connect(self.refresh_all)
         r_btns.addWidget(btn_approve)
+        r_btns.addWidget(btn_choose_dir)
         r_btns.addWidget(btn_ignore)
         r_btns.addWidget(btn_open_src)
         r_btns.addStretch()
@@ -228,6 +232,27 @@ class PluginsTab(QWidget):
         shutil.move(str(src), str(dst))
         index_file_in_finder(self.manager.db, dst)
         self.manager.update_action_status(int(act["id"]), "approved_moved")
+        self.refresh_all()
+
+    def _choose_folder_and_move(self) -> None:
+        row = self.review_list.currentRow()
+        if not (0 <= row < len(self._review_actions)):
+            return
+        act = self._review_actions[row]
+        src = Path(act["src_path"])
+        if not src.exists():
+            QMessageBox.warning(self, "Triagem", f"Arquivo de origem não encontrado: {src}")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Escolher pasta de destino")
+        if not folder:
+            return
+        dst = Path(folder) / src.name
+        if dst.exists():
+            QMessageBox.warning(self, "Triagem", f"Já existe arquivo no destino: {dst}")
+            return
+        shutil.move(str(src), str(dst))
+        index_file_in_finder(self.manager.db, dst)
+        self.manager.update_action_status(int(act["id"]), "manual_moved")
         self.refresh_all()
 
     def _ignore_review(self) -> None:

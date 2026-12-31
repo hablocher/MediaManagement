@@ -57,6 +57,7 @@ class FinderLibraryTab(QWidget):
         self.source_combo.addItem("Todos", "all")
         self.source_combo.addItem("Finder / Local", "finder")
         self.source_combo.addItem("Telegram", "telegram")
+        self.source_combo.addItem("Calibre", "calibre")
         self.source_combo.addItem("Favoritos", "favorites")
         self.source_combo.addItem("Lidos", "read")
         self.source_combo.currentIndexChanged.connect(self._run_search)
