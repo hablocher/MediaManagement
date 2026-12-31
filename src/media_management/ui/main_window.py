@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -36,12 +36,16 @@ from media_management.plugins import PluginManager
 from media_management.plugins.builtin import (
     CalibreImporterPlugin,
     ComicRenamerPlugin,
+    IntegrityCheckerPlugin,
     SmartOrganizerPlugin,
 )
 from media_management.ui.calibre_tab import CalibreTab
+from media_management.ui.dashboard_tab import DashboardTab
 from media_management.ui.finder_tabs import FinderPickerTab
+from media_management.ui.libraries_tab import LibrariesTab
 from media_management.ui.plugins_tab import PluginsTab
 from media_management.ui.suggestion_tab import SuggestionTab
+from media_management.ui.table_copy import install_table_copy_filter
 from media_management.ui.telegram_tabs.main_window import MainWindow as TelegramMainWindow
 from media_management.ui.theme import get_theme_stylesheet, is_dark_theme, list_themes
 from media_management.ui.unified_settings_dialog import UnifiedSettingsDialog
@@ -73,6 +77,7 @@ class _PostDownloadWorker(QThread):
         try:
             with UnifiedDatabase(self._db_path) as db:
                 pm = PluginManager(db)
+                pm.register(IntegrityCheckerPlugin(), enabled_by_default=True, priority=5)
                 pm.register(CalibreImporterPlugin(), enabled_by_default=True, priority=10)
                 pm.register(SmartOrganizerPlugin(), enabled_by_default=True, priority=20)
                 pm.register(ComicRenamerPlugin(), enabled_by_default=True, priority=30)
@@ -142,6 +147,7 @@ class MediaManagementWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(get_theme_stylesheet(self._theme_id))
+            install_table_copy_filter(app)
         saved_w = int(self.unified_db.finder.get_setting("ui_window_width", 1380) or 1380)
         saved_h = int(self.unified_db.finder.get_setting("ui_window_height", 860) or 860)
         self.resize(max(960, saved_w), max(640, saved_h))
@@ -153,6 +159,7 @@ class MediaManagementWindow(QMainWindow):
 
         # Sistema de plugins pós-download (encadeados por prioridade)
         self.plugin_manager = PluginManager(self.unified_db)
+        self.plugin_manager.register(IntegrityCheckerPlugin(), enabled_by_default=True, priority=5)
         self.plugin_manager.register(CalibreImporterPlugin(), enabled_by_default=True, priority=10)
         self.plugin_manager.register(SmartOrganizerPlugin(), enabled_by_default=True, priority=20)
         self.plugin_manager.register(ComicRenamerPlugin(), enabled_by_default=True, priority=30)
@@ -171,13 +178,22 @@ class MediaManagementWindow(QMainWindow):
             get_telegram_config=lambda: self.telegram_window.config,
         )
         self.plugins_tab = PluginsTab(self.plugin_manager)
+        self.libraries_tab = LibrariesTab(self.unified_db)
+        self.dashboard_tab = DashboardTab(self.unified_db)
         self.calibre_tab = CalibreTab(
             db=self.unified_db,
             telegram_config_repo=self.telegram_config_repo,
             on_pick_random_book=self._pick_calibre_from_tab,
-            on_open_calibre_plugin=lambda: self._navigate_to(4),
+            on_open_calibre_plugin=lambda: self._navigate_to(5),
         )
-        for page in (self.picker_tab, self.suggestion_tab, self.plugins_tab, self.calibre_tab):
+        for page in (
+            self.picker_tab,
+            self.suggestion_tab,
+            self.libraries_tab,
+            self.dashboard_tab,
+            self.plugins_tab,
+            self.calibre_tab,
+        ):
             page.setAutoFillBackground(True)
 
         # Shell: barra lateral + pilha de páginas (sem abas aninhadas)
@@ -191,7 +207,9 @@ class MediaManagementWindow(QMainWindow):
         self.stack.addWidget(self.suggestion_tab)   # 1: Sugestão Telegram
         self.stack.addWidget(self.telegram_window)  # 2: Telegram
         self.stack.addWidget(self.calibre_tab)      # 3: Calibre
-        self.stack.addWidget(self.plugins_tab)      # 4: Plugins
+        self.stack.addWidget(self.libraries_tab)    # 4: Bibliotecas (Quadrinhos/YAC, Filmes, Séries)
+        self.stack.addWidget(self.plugins_tab)      # 5: Plugins
+        self.stack.addWidget(self.dashboard_tab)    # 6: Dashboard
 
         self.sidebar = self._build_sidebar()
         root_layout.addWidget(self.sidebar)
@@ -215,6 +233,9 @@ class MediaManagementWindow(QMainWindow):
         self.suggestion_tab.download_requested.connect(
             self._on_suggestion_download_requested
         )
+        self.suggestion_tab.download_batch_requested.connect(
+            self._on_suggestion_batch_download_requested
+        )
 
         # Atalho Esc para sair com confirmação quando houver download ativo
         self._esc_shortcut = QShortcut(QKeySequence("Esc"), self)
@@ -225,6 +246,7 @@ class MediaManagementWindow(QMainWindow):
             saved_page = 0
         self.picker_tab.set_dark_theme_flag(self._is_dark_theme)
         self._navigate_to(saved_page)
+        QTimer.singleShot(4000, self.suggestion_tab.maybe_auto_incremental)
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
@@ -248,7 +270,9 @@ class MediaManagementWindow(QMainWindow):
             ("Sugestão Telegram", 1),
             ("Telegram", 2),
             ("Calibre", 3),
-            ("Plugins", 4),
+            ("Bibliotecas", 4),
+            ("Plugins", 5),
+            ("Dashboard", 6),
         ]
         for label, index in nav_items:
             btn = QPushButton(label)
@@ -294,8 +318,52 @@ class MediaManagementWindow(QMainWindow):
         elif index == 3:
             self.calibre_tab.load_settings()
         elif index == 4:
+            self.libraries_tab.load_settings()
+        elif index == 5:
             self.plugins_tab.refresh_all()
+        elif index == 6:
+            self.dashboard_tab.refresh()
+        self._refresh_sidebar_badges()
         self.stack.update()
+
+    def _refresh_sidebar_badges(self) -> None:
+        from media_management.finder.collection_health import get_collection_summary
+
+        summary = get_collection_summary(self.unified_db)
+        wl = summary.get("wishlist", 0)
+        pr = summary.get("pending_review", 0)
+        if len(self._nav_buttons) > 1:
+            self._nav_buttons[1].setText(f"Sugestão Telegram ({wl})" if wl else "Sugestão Telegram")
+        if len(self._nav_buttons) > 5:
+            self._nav_buttons[5].setText(f"Plugins ({pr})" if pr else "Plugins")
+
+    def _on_suggestion_batch_download_requested(self, items: list) -> None:
+        if not items:
+            return
+        self._navigate_to(2)
+        search_tab = self.telegram_window.search_tab
+        if hasattr(self.telegram_window, "tabs"):
+            self.telegram_window.tabs.setCurrentWidget(search_tab)
+        dest_dir = str(
+            search_tab.dest_dir_edit.text() if hasattr(search_tab, "dest_dir_edit") else ""
+        ).strip()
+        if not dest_dir:
+            from PyQt6.QtWidgets import QFileDialog
+
+            chosen = QFileDialog.getExistingDirectory(
+                self, "Selecionar pasta de destino", dest_dir
+            )
+            if not chosen:
+                return
+            dest_dir = chosen
+            if hasattr(search_tab, "set_dest_dir"):
+                search_tab.set_dest_dir(dest_dir)
+            if hasattr(search_tab, "dest_dir_changed"):
+                search_tab.dest_dir_changed.emit(dest_dir)
+        default_cal = str(self.unified_db.finder.get_setting("calibre_library_path", "") or "").strip()
+        if default_cal:
+            self.telegram_window.config.calibre_library_path = default_cal
+        self.telegram_window._start_search_download(items, dest_dir)
 
     def _pick_calibre_from_tab(self) -> None:
         self._navigate_to(0)
@@ -398,6 +466,11 @@ class MediaManagementWindow(QMainWindow):
                 search_tab.set_dest_dir(dest_dir)
             if hasattr(search_tab, "dest_dir_changed"):
                 search_tab.dest_dir_changed.emit(dest_dir)
+        # Garante que a biblioteca Calibre padrão esteja sincronizada para importação de livros do pool
+        default_cal = str(self.unified_db.finder.get_setting("calibre_library_path", "") or "").strip()
+        if default_cal:
+            self.telegram_window.config.calibre_library_path = default_cal
+
         self.tg_status_label.setText(f"Telegram: iniciando download de '{item.filename}'...")
         self.suggestion_tab.status_lbl.setText(f"Iniciando download de '{item.filename}'...")
         self.telegram_window._start_search_download([item], dest_dir)

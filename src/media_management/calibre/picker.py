@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -143,4 +144,70 @@ def pick_random_calibre_book(
         conn.close()
 
 
-__all__ = ["list_calibre_books", "pick_random_calibre_book"]
+def pick_random_calibre_book_from_libraries(
+    libraries: List[Dict[str, str] | str | Path],
+    keywords: Optional[List[str]] = None,
+    preferred_formats: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Sorteia uniformemente um livro considerando todas as bibliotecas Calibre informadas."""
+    clauses: List[str] = []
+    params: List[Any] = []
+    for kw in keywords or []:
+        term = kw.strip().lower()
+        if term:
+            clauses.append("(LOWER(b.title) LIKE ? OR LOWER(b.author_sort) LIKE ?)")
+            params.extend([f"%{term}%", f"%{term}%"])
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    weighted: List[tuple[str, str, int]] = []
+    seen: set[str] = set()
+    for entry in libraries:
+        if isinstance(entry, dict):
+            path_str = str(entry.get("path") or "").strip()
+            name = str(entry.get("name") or Path(path_str).name)
+        else:
+            path_str = str(entry).strip()
+            name = Path(path_str).name
+        if not path_str:
+            continue
+        norm = path_str.replace("\\", "/").rstrip("/").lower()
+        if norm in seen:
+            continue
+        seen.add(norm)
+        conn = _connect_metadata_readonly(path_str)
+        if conn is None:
+            continue
+        try:
+            row = conn.execute(f"SELECT COUNT(*) FROM books b {where_sql}", params).fetchone()
+            cnt = int(row[0] or 0) if row else 0
+            if cnt > 0:
+                weighted.append((name, path_str, cnt))
+        finally:
+            conn.close()
+
+    if not weighted:
+        return None
+    total = sum(c for _, _, c in weighted)
+    pick = random.randint(1, total)
+    acc = 0
+    chosen_name, chosen_path = weighted[-1][0], weighted[-1][1]
+    for name, path_str, cnt in weighted:
+        acc += cnt
+        if pick <= acc:
+            chosen_name, chosen_path = name, path_str
+            break
+
+    book = pick_random_calibre_book(
+        chosen_path, keywords=keywords, preferred_formats=preferred_formats
+    )
+    if book is not None:
+        book["library_name"] = chosen_name
+        book["library_path"] = chosen_path
+    return book
+
+
+__all__ = [
+    "list_calibre_books",
+    "pick_random_calibre_book",
+    "pick_random_calibre_book_from_libraries",
+]

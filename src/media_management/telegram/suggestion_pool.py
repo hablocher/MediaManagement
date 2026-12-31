@@ -55,9 +55,19 @@ class SuggestionPoolRepository:
         keyword: str = "",
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        channel_id: Optional[int] = None,
+        exclude_dismissed: bool = True,
+        wishlisted_only: bool = False,
     ) -> Tuple[str, List[object]]:
         clauses: List[str] = ["p.filename IS NOT NULL", "p.filename != ''"]
         params: List[object] = []
+        if exclude_dismissed and not wishlisted_only:
+            clauses.append("COALESCE(p.dismissed, 0) = 0")
+        if wishlisted_only:
+            clauses.append("COALESCE(p.wishlisted, 0) = 1")
+        if channel_id is not None and int(channel_id) != 0:
+            clauses.append("p.channel_id = ?")
+            params.append(int(channel_id))
         if category and category != "all":
             clauses.append("p.category = ?")
             params.append(category)
@@ -169,6 +179,33 @@ class SuggestionPoolRepository:
                 (str(caption or "").strip(), int(channel_id), int(message_id)),
             )
 
+    def list_channels(self) -> List[Tuple[int, str, int]]:
+        """Retorna ``[(channel_id, channel_name, count), ...]`` presentes no pool."""
+        with self._connect_ro() as con:
+            rows = con.execute(
+                """
+                SELECT channel_id, COALESCE(MAX(channel_name), '') AS name, COUNT(*) AS cnt
+                FROM suggestion_pool
+                GROUP BY channel_id
+                ORDER BY LOWER(COALESCE(MAX(channel_name), ''))
+                """
+            ).fetchall()
+        return [(int(r[0]), str(r[1] or r[0]), int(r[2])) for r in rows]
+
+    def set_dismissed(self, channel_id: int, message_id: int, dismissed: bool = True) -> None:
+        with self.db.finder.transaction() as conn:
+            conn.execute(
+                "UPDATE suggestion_pool SET dismissed = ? WHERE channel_id = ? AND message_id = ?",
+                (1 if dismissed else 0, int(channel_id), int(message_id)),
+            )
+
+    def set_wishlisted(self, channel_id: int, message_id: int, wishlisted: bool = True) -> None:
+        with self.db.finder.transaction() as conn:
+            conn.execute(
+                "UPDATE suggestion_pool SET wishlisted = ? WHERE channel_id = ? AND message_id = ?",
+                (1 if wishlisted else 0, int(channel_id), int(message_id)),
+            )
+
     def search(
         self,
         category: str = "all",
@@ -176,6 +213,8 @@ class SuggestionPoolRepository:
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
         limit: int = 200,
+        channel_id: Optional[int] = None,
+        wishlisted_only: bool = False,
     ) -> Tuple[List[Tuple[GlobalSearchResult, str]], int]:
         """Busca itens localmente (FTS5 quando disponível).
 
@@ -183,7 +222,13 @@ class SuggestionPoolRepository:
         """
         with self._connect_ro() as con:
             where_sql, params = self._build_where(
-                con, category=category, keyword=keyword, start_date=start_date, end_date=end_date
+                con,
+                category=category,
+                keyword=keyword,
+                start_date=start_date,
+                end_date=end_date,
+                channel_id=channel_id,
+                wishlisted_only=wishlisted_only,
             )
             cnt_row = con.execute(
                 f"SELECT COUNT(*) FROM suggestion_pool p WHERE {where_sql}",
@@ -203,11 +248,17 @@ class SuggestionPoolRepository:
         keyword: str = "",
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        channel_id: Optional[int] = None,
     ) -> Optional[GlobalSearchResult]:
         """Sorteia um item aleatório respeitando os filtros informados."""
         with self._connect_ro() as con:
             where_sql, params = self._build_where(
-                con, category=category, keyword=keyword, start_date=start_date, end_date=end_date
+                con,
+                category=category,
+                keyword=keyword,
+                start_date=start_date,
+                end_date=end_date,
+                channel_id=channel_id,
             )
             cnt = con.execute(
                 f"SELECT COUNT(*) FROM suggestion_pool p WHERE {where_sql}",

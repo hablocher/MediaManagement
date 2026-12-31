@@ -46,20 +46,31 @@ class CalibreImporterPlugin(PostDownloadPlugin):
             )
 
         from media_management.calibre.service import CalibreService
+        from media_management.telegram.config import AppConfig
 
         calibredb = str(ctx.config.get("calibredb_path", "calibredb") or "calibredb")
-        service = CalibreService(calibredb_path=calibredb, library_path=library_path)
-        result = service.add_book(str(ctx.file_path))
-        if result and getattr(result, "ok", False):
+        cfg = AppConfig(calibre_library_path=library_path, calibredb_path=calibredb)
+        service = CalibreService(cfg, log_callback=lambda m: ctx.log(m, "info"))
+        result = service.add_to_library(str(ctx.file_path))
+        if result.status == "imported":
+            cid = result.matched_ids[0] if result.matched_ids else None
             return PluginResult(
                 handled=True,
                 action="imported",
                 destination=library_path,
                 confidence=1.0,
-                reason=f"Importado no Calibre (id={getattr(result, 'calibre_id', None)}).",
+                reason=f"Importado no Calibre (id={cid}).",
+            )
+        if result.status == "duplicate":
+            return PluginResult(
+                handled=True,
+                action="skipped",
+                destination=library_path,
+                confidence=1.0,
+                reason=f"Livro já existe no Calibre: {result.message}",
             )
         return PluginResult(
             handled=False,
             action="needs_review",
-            reason=f"Falha ao importar no Calibre: {getattr(result, 'error', 'erro desconhecido')}",
+            reason=f"Falha ao importar no Calibre: {result.message}",
         )

@@ -220,19 +220,57 @@ class SmartOrganizerPlugin(PostDownloadPlugin):
             "max_depth": 3,
             "comic_target_root": "",
             "movie_target_root": "",
+            "series_target_root": "",
+            "cartoon_target_root": "",
             "use_ai": False,
             "gemini_model": "gemini-2.5-flash",
         }
 
-    def _target_root_for(self, media_type: str, cfg: Dict[str, Any]) -> Optional[Path]:
-        key = "comic_target_root" if media_type == "comic" else "movie_target_root"
-        raw = str(cfg.get(key, "") or "").strip()
-        return Path(raw) if raw else None
+    def _target_root_for(
+        self,
+        media_type: str,
+        cfg: Dict[str, Any],
+        ctx: Optional[PluginContext] = None,
+    ) -> Optional[Path]:
+        if media_type == "comic":
+            raw = str(cfg.get("comic_target_root", "") or "").strip()
+            if not raw and ctx is not None:
+                raw = str(ctx.db.finder.get_setting("yac_library_path", "") or "").strip()
+            return Path(raw) if raw else None
+
+        # Para vídeos, usa video_classifier para rotear cartoon / series / movie
+        from media_management.finder.video_classifier import classify_video
+
+        vkind = classify_video(
+            ctx.file_path.name if ctx is not None else "",
+            channel_name=ctx.channel_name if ctx is not None else "",
+        ).kind
+        if vkind == "cartoon":
+            keys = (
+                ("cartoon_target_root", "cartoon_library_path"),
+                ("series_target_root", "series_library_path"),
+                ("movie_target_root", "movie_library_path"),
+            )
+        elif vkind == "series":
+            keys = (
+                ("series_target_root", "series_library_path"),
+                ("movie_target_root", "movie_library_path"),
+            )
+        else:
+            keys = (("movie_target_root", "movie_library_path"),)
+
+        for cfg_key, db_key in keys:
+            raw = str(cfg.get(cfg_key, "") or "").strip()
+            if not raw and ctx is not None:
+                raw = str(ctx.db.finder.get_setting(db_key, "") or "").strip()
+            if raw:
+                return Path(raw)
+        return None
 
     def process(self, ctx: PluginContext) -> PluginResult:
         cfg = ctx.config
         media_type = ctx.media_type if ctx.media_type in {"comic", "movie"} else detect_media_type(ctx.file_path)
-        root = self._target_root_for(media_type, cfg)
+        root = self._target_root_for(media_type, cfg, ctx=ctx)
         if root is None:
             return PluginResult(
                 handled=False,

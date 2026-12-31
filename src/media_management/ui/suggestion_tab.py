@@ -6,10 +6,11 @@ import html
 import logging
 import re
 from datetime import date
+from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PyQt6.QtCore import QDate, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtCore import QDate, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -31,6 +32,8 @@ from PyQt6.QtWidgets import (
 
 from media_management.database import UnifiedDatabase
 from media_management.finder.library_checker import check_item_owned
+from media_management.finder.video_classifier import classify_video
+from media_management.plugins.base import detect_media_type
 from media_management.telegram.config import AppConfig
 from media_management.telegram.file_utils import format_bytes
 from media_management.telegram.service.models import GlobalSearchResult
@@ -88,6 +91,7 @@ class SuggestionTab(QWidget):
     """
 
     download_requested = pyqtSignal(object)  # GlobalSearchResult
+    download_batch_requested = pyqtSignal(list)  # List[GlobalSearchResult]
 
     def __init__(
         self,
@@ -203,6 +207,30 @@ class SuggestionTab(QWidget):
         self.end_date_edit.setEnabled(saved_date_on)
         self.end_date_edit.dateChanged.connect(self._on_date_filter_changed)
         date_row.addWidget(self.end_date_edit)
+
+        date_row.addWidget(QLabel("Canal:"))
+        self.channel_combo = QComboBox()
+        self.channel_combo.setMinimumWidth(160)
+        self.channel_combo.addItem("Todos os canais", 0)
+        date_row.addWidget(self.channel_combo)
+
+        saved_hide = bool(self.db.finder.get_setting("suggestion_hide_owned", False))
+        self.hide_owned_chk = QCheckBox("Ocultar o que já tenho")
+        self.hide_owned_chk.setChecked(saved_hide)
+        self.hide_owned_chk.toggled.connect(
+            lambda checked: self.db.finder.set_setting("suggestion_hide_owned", bool(checked))
+        )
+        date_row.addWidget(self.hide_owned_chk)
+
+        saved_auto = bool(self.db.finder.get_setting("suggestion_auto_incremental_enabled", False))
+        self.auto_inc_chk = QCheckBox("Auto-incremental (1×/dia)")
+        self.auto_inc_chk.setChecked(saved_auto)
+        self.auto_inc_chk.toggled.connect(
+            lambda checked: self.db.finder.set_setting(
+                "suggestion_auto_incremental_enabled", bool(checked)
+            )
+        )
+        date_row.addWidget(self.auto_inc_chk)
         date_row.addStretch()
         layout.addLayout(date_row)
 
@@ -249,11 +277,34 @@ class SuggestionTab(QWidget):
         self.btn_download.setObjectName("successButton")
         self.btn_download.setEnabled(False)
         self.btn_download.clicked.connect(self._on_download)
+        self.btn_wishlist = QPushButton("Quero depois")
+        self.btn_wishlist.setEnabled(False)
+        self.btn_wishlist.clicked.connect(self._on_add_wishlist)
+        self.btn_show_wishlist = QPushButton("Ver Wishlist")
+        self.btn_show_wishlist.clicked.connect(self.show_wishlist)
+        self.btn_dismiss = QPushButton("Não sugerir mais")
+        self.btn_dismiss.setEnabled(False)
+        self.btn_dismiss.clicked.connect(self._on_dismiss_current)
+        self.btn_open_tg = QPushButton("Abrir no Telegram")
+        self.btn_open_tg.setEnabled(False)
+        self.btn_open_tg.clicked.connect(self._on_open_in_telegram)
         action_btns.addWidget(self.btn_pick)
         action_btns.addWidget(self.btn_search_pool)
+        action_btns.addWidget(self.btn_show_wishlist)
+        action_btns.addWidget(self.btn_wishlist)
+        action_btns.addWidget(self.btn_dismiss)
+        action_btns.addWidget(self.btn_open_tg)
         action_btns.addWidget(self.btn_download)
         action_btns.addStretch()
         layout.addLayout(action_btns)
+
+        # Atalhos úteis na aba Sugestão Telegram
+        sc_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        sc_find.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_find.activated.connect(self.kw_edit.setFocus)
+        sc_next = QShortcut(QKeySequence("Alt+S"), self)
+        sc_next.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_next.activated.connect(self.pick_random)
 
         # Card do item sorteado + prévia em bolhas estilo Telegram
         card = QFrame()
@@ -301,8 +352,11 @@ class SuggestionTab(QWidget):
         self.pool_results_lbl.setObjectName("sectionHeader")
         self.btn_hide_pool = QPushButton("Ocultar lista")
         self.btn_hide_pool.clicked.connect(self._hide_pool_table)
+        self.btn_download_selected = QPushButton("Baixar selecionados")
+        self.btn_download_selected.clicked.connect(self._on_download_selected)
         bar_layout.addWidget(self.pool_results_lbl)
         bar_layout.addStretch()
+        bar_layout.addWidget(self.btn_download_selected)
         bar_layout.addWidget(self.btn_hide_pool)
         self.pool_results_bar.setVisible(False)
         layout.addWidget(self.pool_results_bar)
@@ -310,7 +364,7 @@ class SuggestionTab(QWidget):
         self.pool_table = QTableWidget(0, 5)
         self.pool_table.setHorizontalHeaderLabels(["Arquivo", "Canal", "Categoria", "Data", "Tamanho"])
         self.pool_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.pool_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.pool_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.pool_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.pool_table.setSortingEnabled(True)
         self.pool_table.verticalHeader().setVisible(False)
@@ -499,6 +553,25 @@ class SuggestionTab(QWidget):
         qe = self.end_date_edit.date()
         return date(qs.year(), qs.month(), qs.day()), date(qe.year(), qe.month(), qe.day())
 
+    def _selected_channel_id(self) -> Optional[int]:
+        data = self.channel_combo.currentData()
+        try:
+            cid = int(data) if data is not None else 0
+        except (TypeError, ValueError):
+            cid = 0
+        return cid if cid != 0 else None
+
+    def _refresh_channels(self) -> None:
+        current = self.channel_combo.currentData()
+        self.channel_combo.blockSignals(True)
+        self.channel_combo.clear()
+        self.channel_combo.addItem("Todos os canais", 0)
+        for cid, name, cnt in self.pool_repo.list_channels():
+            self.channel_combo.addItem(f"{name} ({cnt})", cid)
+        idx = self.channel_combo.findData(current)
+        self.channel_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.channel_combo.blockSignals(False)
+
     def _update_pool_stats(self) -> None:
         counts = self.pool_repo.get_stats()
         self.pool_stats_lbl.setText(
@@ -507,6 +580,7 @@ class SuggestionTab(QWidget):
             f"Livros: {counts.get('book', 0)} | "
             f"Filmes: {counts.get('movie', 0)}"
         )
+        self._refresh_channels()
 
     def _build_queries(self) -> List[str]:
         kw = self.kw_edit.text().strip()
@@ -733,11 +807,20 @@ class SuggestionTab(QWidget):
     def _show_current(self, result: GlobalSearchResult, auto_fetch_context: bool = False) -> None:
         self._current = result
         self.filename_lbl.setText(result.filename)
+        extra_type = ""
+        cap_txt = str(getattr(result, "caption", "") or "")
+        if detect_media_type(Path(result.filename)) == "movie":
+            vinfo = classify_video(
+                result.filename, caption=cap_txt, channel_name=result.channel_name
+            )
+            extra_type = f"  |  Tipo: {vinfo.badge}"
         self.meta_lbl.setText(
             f"Canal: {result.channel_name}  |  Data: {result.date_local or '-'}  |  "
-            f"Tamanho: {format_bytes(result.file_size)}  |  Formato: {result.ext or '-'}"
+            f"Tamanho: {format_bytes(result.file_size)}  |  Formato: {result.ext or '-'}{extra_type}"
         )
-        owned_msg = check_item_owned(self.db, result.filename)
+        owned_msg = check_item_owned(
+            self.db, result.filename, caption=cap_txt, channel_name=result.channel_name
+        )
         if owned_msg:
             self.owned_lbl.setText(owned_msg)
             self.owned_lbl.setVisible(True)
@@ -745,6 +828,10 @@ class SuggestionTab(QWidget):
             self.owned_lbl.clear()
             self.owned_lbl.setVisible(False)
         self.btn_download.setEnabled(self._worker is None and result.channel_id != 0)
+        has_ids = result.channel_id != 0 and result.message_id > 0
+        self.btn_wishlist.setEnabled(has_ids)
+        self.btn_dismiss.setEnabled(has_ids)
+        self.btn_open_tg.setEnabled(has_ids)
         if auto_fetch_context and self._worker is None:
             self._fetch_context()
         else:
@@ -849,6 +936,7 @@ class SuggestionTab(QWidget):
             start_date=start_dt,
             end_date=end_dt,
             limit=limit,
+            channel_id=self._selected_channel_id(),
         )
 
         cat_labels = {"comic": "Quadrinhos", "book": "Livros", "movie": "Filmes"}
@@ -890,22 +978,137 @@ class SuggestionTab(QWidget):
         if isinstance(idx, int) and 0 <= idx < len(self._pool_results):
             self._show_current(self._pool_results[idx], auto_fetch_context=True)
 
+    def _populate_pool_table(
+        self, rows: List[Tuple[GlobalSearchResult, str]], label: str
+    ) -> List[GlobalSearchResult]:
+        cat_labels = {"comic": "Quadrinhos", "book": "Livros", "movie": "Filmes"}
+        self._pool_results = []
+        was_sorting = self.pool_table.isSortingEnabled()
+        self.pool_table.setSortingEnabled(False)
+        self.pool_table.setRowCount(0)
+        for item, cat_val in rows:
+            idx = len(self._pool_results)
+            self._pool_results.append(item)
+            r = self.pool_table.rowCount()
+            self.pool_table.insertRow(r)
+            file_item = QTableWidgetItem(item.filename)
+            file_item.setData(Qt.ItemDataRole.UserRole, idx)
+            self.pool_table.setItem(r, 0, file_item)
+            self.pool_table.setItem(r, 1, QTableWidgetItem(item.channel_name))
+            cat_txt = cat_labels.get(cat_val, cat_val or "-")
+            self.pool_table.setItem(r, 2, QTableWidgetItem(cat_txt))
+            self.pool_table.setItem(r, 3, QTableWidgetItem(item.date_local or "-"))
+            size_item = _NumericSortItem(format_bytes(item.file_size), item.file_size)
+            size_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.pool_table.setItem(r, 4, size_item)
+        self.pool_table.setSortingEnabled(was_sorting)
+        self.pool_results_lbl.setText(label)
+        self.pool_results_bar.setVisible(True)
+        self.pool_table.setVisible(True)
+        self.status_lbl.setText(label)
+        return self._pool_results
+
+    def show_wishlist(self, limit: int = 200) -> List[GlobalSearchResult]:
+        rows, total = self.pool_repo.search(limit=limit, wishlisted_only=True)
+        return self._populate_pool_table(
+            rows, f"Wishlist: exibindo {len(rows)} de {total} item(ns) salvos."
+        )
+
+    def _on_add_wishlist(self) -> None:
+        if self._current is None:
+            return
+        self.pool_repo.set_wishlisted(self._current.channel_id, self._current.message_id, True)
+        self.status_lbl.setText(f"Salvo na Wishlist: {self._current.filename}")
+
+    def _on_download_selected(self) -> None:
+        selected_rows = sorted({idx.row() for idx in self.pool_table.selectionModel().selectedRows()})
+        items: List[GlobalSearchResult] = []
+        for r in selected_rows:
+            file_item = self.pool_table.item(r, 0)
+            pos = file_item.data(Qt.ItemDataRole.UserRole) if file_item is not None else r
+            if isinstance(pos, int) and 0 <= pos < len(self._pool_results):
+                items.append(self._pool_results[pos])
+        if items:
+            self.download_batch_requested.emit(items)
+
+    def _on_dismiss_current(self) -> None:
+        if self._current is None:
+            return
+        self.pool_repo.set_dismissed(self._current.channel_id, self._current.message_id, True)
+        self.status_lbl.setText(f"Dispensado (não será mais sugerido): {self._current.filename}")
+        self.pick_random()
+
+    @staticmethod
+    def build_telegram_link(channel_id: int, message_id: int) -> str:
+        s = str(int(channel_id))
+        internal = s[4:] if s.startswith("-100") else s.lstrip("-")
+        return f"https://t.me/c/{internal}/{int(message_id)}"
+
+    def _on_open_in_telegram(self) -> None:
+        if self._current is None or self._current.channel_id == 0 or self._current.message_id <= 0:
+            return
+        url = self.build_telegram_link(self._current.channel_id, self._current.message_id)
+        QDesktopServices.openUrl(QUrl(url))
+
+    def maybe_auto_incremental(self) -> bool:
+        """Dispara atualização incremental se habilitada e >24h desde a última execução."""
+        if not bool(self.db.finder.get_setting("suggestion_auto_incremental_enabled", False)):
+            return False
+        if self._worker is not None:
+            return False
+        saved = str(self.db.finder.get_setting("suggestion_last_incremental_date", "") or "")
+        today_q = QDate.currentDate()
+        today = date(today_q.year(), today_q.month(), today_q.day())
+        if saved:
+            try:
+                if (today - date.fromisoformat(saved[:10])).days < 1:
+                    return False
+            except ValueError:
+                pass
+        cfg: AppConfig = self._get_telegram_config()
+        if not cfg.api_id or not cfg.api_hash:
+            return False
+        self._fetch_incremental_from_telegram()
+        return True
+
     def pick_random(self) -> Optional[GlobalSearchResult]:
         start_dt, end_dt = self._selected_date_range()
-        result = self.pool_repo.pick_random(
-            category=str(self.cat_combo.currentData() or "all"),
-            keyword=self.kw_edit.text().strip(),
-            start_date=start_dt,
-            end_date=end_dt,
-        )
+        cat = str(self.cat_combo.currentData() or "all")
+        kw = self.kw_edit.text().strip()
+        ch_id = self._selected_channel_id()
+        hide_owned = self.hide_owned_chk.isChecked()
+        result: Optional[GlobalSearchResult] = None
+        attempts = 25 if hide_owned else 1
+        for _ in range(attempts):
+            cand = self.pool_repo.pick_random(
+                category=cat,
+                keyword=kw,
+                start_date=start_dt,
+                end_date=end_dt,
+                channel_id=ch_id,
+            )
+            if cand is None:
+                break
+            if hide_owned and check_item_owned(
+                self.db,
+                cand.filename,
+                caption=str(getattr(cand, "caption", "") or ""),
+                channel_name=cand.channel_name,
+            ):
+                continue
+            result = cand
+            break
         if result is None:
             self._current = None
             self.btn_download.setEnabled(False)
+            self.btn_wishlist.setEnabled(False)
+            self.btn_dismiss.setEnabled(False)
+            self.btn_open_tg.setEnabled(False)
             self.owned_lbl.setVisible(False)
             self._clear_posts_view()
             self.posts_scroll.setVisible(False)
             self.filename_lbl.setText("Nenhum item no pool para este filtro.")
-            self.meta_lbl.setText("Clique em 'Atualizar Pool (Busca Global Telegram)' para popular.")
+            self.meta_lbl.setText("Clique em 'Atualizar Incremental' ou 'Atualizar Completo' para popular.")
             return None
         self._show_current(result, auto_fetch_context=True)
         return result

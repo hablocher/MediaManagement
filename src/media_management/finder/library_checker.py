@@ -9,6 +9,7 @@ from typing import Optional
 
 from media_management.calibre.service import normalize_text
 from media_management.database import UnifiedDatabase
+from media_management.finder.video_classifier import classify_video
 from media_management.plugins.base import detect_media_type
 
 _BRACKET_RE = re.compile(r"\[[^\]]*\]|\([^\)]*\)")
@@ -188,6 +189,8 @@ def check_item_owned(
     db: UnifiedDatabase,
     filename: str,
     category: Optional[str] = None,
+    caption: str = "",
+    channel_name: str = "",
 ) -> Optional[str]:
     """Retorna mensagem amigável se o item já existir em qualquer biblioteca configurada."""
     cat = category or detect_media_type(Path(filename))
@@ -204,10 +207,30 @@ def check_item_owned(
                 return f"✅ Já existe na biblioteca YAC '{name}': {match}"
         return None
     if cat == "movie":
-        for name, lib_path in _configured_libraries(db, "movie_libraries", "movie_library_path"):
-            match = check_movie_in_library(filename, lib_path, db=db)
-            if match:
-                return f"✅ Já existe na biblioteca de Filmes '{name}': {match}"
+        vinfo = classify_video(filename, caption=caption, channel_name=channel_name)
+        if vinfo.kind == "cartoon":
+            search_order = (
+                ("cartoon_libraries", "cartoon_library_path", "Desenhos"),
+                ("series_libraries", "series_library_path", "Séries"),
+                ("movie_libraries", "movie_library_path", "Filmes"),
+            )
+        elif vinfo.kind == "series":
+            search_order = (
+                ("series_libraries", "series_library_path", "Séries"),
+                ("cartoon_libraries", "cartoon_library_path", "Desenhos"),
+                ("movie_libraries", "movie_library_path", "Filmes"),
+            )
+        else:
+            search_order = (
+                ("movie_libraries", "movie_library_path", "Filmes"),
+                ("series_libraries", "series_library_path", "Séries"),
+                ("cartoon_libraries", "cartoon_library_path", "Desenhos"),
+            )
+        for list_key, def_key, label in search_order:
+            for name, lib_path in _configured_libraries(db, list_key, def_key):
+                match = check_movie_in_library(filename, lib_path, db=db)
+                if match:
+                    return f"✅ Já existe na biblioteca de {label} '{name}': {match}"
         return None
     return None
 

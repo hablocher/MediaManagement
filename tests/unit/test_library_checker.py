@@ -69,3 +69,27 @@ def test_check_item_owned_checks_all_configured_libraries(tmp_path: Path) -> Non
         assert msg_sec is not None and "Ficção" in msg_sec and "Fundação" in msg_sec
 
         assert check_item_owned(db, "Desconhecido.epub") is None
+
+
+def test_pick_random_calibre_book_from_multiple_libraries(tmp_path: Path) -> None:
+    from media_management.calibre.picker import pick_random_calibre_book_from_libraries
+
+    lib1 = tmp_path / "lib1"
+    lib2 = tmp_path / "lib2"
+    for lib, title in ((lib1, "Alfa"), (lib2, "Beta")):
+        lib.mkdir()
+        con = sqlite3.connect(lib / "metadata.db")
+        con.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, author_sort TEXT, path TEXT, series_index REAL)")
+        con.execute("CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT)")
+        con.execute("CREATE TABLE books_series_link (book INTEGER, series INTEGER)")
+        con.execute("CREATE TABLE data (book INTEGER, format TEXT, name TEXT)")
+        con.execute("INSERT INTO books VALUES (1, ?, 'Autor', 'Autor/Livro (1)', 1.0)", (title,))
+        con.execute("INSERT INTO data VALUES (1, 'EPUB', 'livro')")
+        con.commit()
+        con.close()
+
+    libs = [{"name": "Lib 1", "path": str(lib1)}, {"name": "Lib 2", "path": str(lib2)}]
+    picked = pick_random_calibre_book_from_libraries(libs, keywords=["beta"])
+    assert picked is not None
+    assert picked["title"] == "Beta"
+    assert picked["library_name"] == "Lib 2"

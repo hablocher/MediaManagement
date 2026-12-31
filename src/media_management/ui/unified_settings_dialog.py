@@ -7,14 +7,17 @@ from typing import Callable, Optional
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from media_management.backup import export_settings_backup, import_settings_backup
 from media_management.database import UnifiedDatabase
 
 
@@ -50,6 +53,16 @@ class UnifiedSettingsDialog(QDialog):
         btn_theme = QPushButton("Alternar tema (Escuro / Claro)")
         btn_theme.clicked.connect(self._on_toggle_theme)
         g_layout.addWidget(btn_theme, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        backup_row = QHBoxLayout()
+        btn_export = QPushButton("Exportar backup (JSON, sem segredos)...")
+        btn_export.clicked.connect(self._export_backup)
+        btn_import = QPushButton("Importar backup (JSON)...")
+        btn_import.clicked.connect(self._import_backup)
+        backup_row.addWidget(btn_export)
+        backup_row.addWidget(btn_import)
+        backup_row.addStretch()
+        g_layout.addLayout(backup_row)
         g_layout.addStretch()
         tabs.addTab(general, "Geral & Tema")
 
@@ -101,6 +114,44 @@ class UnifiedSettingsDialog(QDialog):
     def _open_finder(self) -> None:
         self._on_open_finder_settings()
         self.accept()
+
+    def _export_backup(self) -> None:
+        dest, _ = QFileDialog.getSaveFileName(
+            self, "Exportar backup de configurações", "mediamanagement-backup.json", "JSON (*.json)"
+        )
+        if not dest:
+            return
+        try:
+            counts = export_settings_backup(self._db, dest)
+            QMessageBox.information(
+                self,
+                "Backup exportado",
+                f"Backup salvo em:\n{dest}\n\n"
+                f"Configurações: {counts['settings']} | "
+                f"Presets: {counts['filter_presets']} | "
+                f"Plugins: {counts['plugin_configs']}",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Erro ao exportar", str(exc))
+
+    def _import_backup(self) -> None:
+        src, _ = QFileDialog.getOpenFileName(
+            self, "Importar backup de configurações", "", "JSON (*.json)"
+        )
+        if not src:
+            return
+        try:
+            counts = import_settings_backup(self._db, src)
+            QMessageBox.information(
+                self,
+                "Backup importado",
+                f"Configurações restauradas: {counts['settings']} | "
+                f"Presets: {counts['filter_presets']} | "
+                f"Plugins: {counts['plugin_configs']}\n\n"
+                "Reinicie o aplicativo para recarregar todos os painéis.",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Erro ao importar", str(exc))
 
 
 __all__ = ["UnifiedSettingsDialog"]

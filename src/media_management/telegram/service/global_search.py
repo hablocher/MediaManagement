@@ -8,6 +8,7 @@ import os
 import re
 import threading
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 _log = logging.getLogger(__name__)
@@ -15,7 +16,8 @@ _log = logging.getLogger(__name__)
 from telethon import errors
 from telethon.tl.types import InputMessagesFilterDocument
 
-from media_management.calibre.service import normalize_text
+from media_management.calibre.service import CalibreService, normalize_text
+from media_management.plugins.base import detect_media_type
 from media_management.telegram import file_utils
 from media_management.telegram.concurrency import (
     AdaptiveConcurrencyLimiter,
@@ -525,6 +527,37 @@ class GlobalSearchMixin:
                                 f"channel_name_{sr_item.channel_id}",
                                 str(sr_item.channel_name),
                             )
+                        rec_status = "downloaded_only"
+                        rec_details = f"Canal: {sr_item.channel_name} | Salvo em {path}"
+                        calibre_id = None
+                        if (
+                            detect_media_type(Path(safe_name_str)) == "book"
+                            and self.config.calibre_library_path
+                        ):
+                            self._emit(
+                                f"[{sr_item.channel_name}] Importando '{safe_name_str}' na biblioteca Calibre padrão..."
+                            )
+                            cal_svc = CalibreService(self.config, log_callback=self._emit)
+                            res = await asyncio.to_thread(
+                                cal_svc.add_to_library, path, cancel_event
+                            )
+                            calibre_id = res.matched_ids[0] if res.matched_ids else None
+                            if res.status == "imported":
+                                summary.imported += 1
+                                rec_status = "imported"
+                                rec_details = f"Canal: {sr_item.channel_name} | {res.message}"
+                            elif res.status == "duplicate":
+                                summary.duplicates += 1
+                                rec_status = "duplicate"
+                                rec_details = f"Canal: {sr_item.channel_name} | {res.message}"
+                            elif res.status == "skipped":
+                                rec_status = "downloaded_only"
+                                rec_details = f"Canal: {sr_item.channel_name} | {res.message}"
+                            else:
+                                summary.errors_count += 1
+                                rec_status = "error"
+                                rec_details = f"Canal: {sr_item.channel_name} | {res.message}"
+
                         self.state.log_imported_record(
                             ImportedRecord(
                                 channel_id=sr_item.channel_id,
@@ -532,13 +565,19 @@ class GlobalSearchMixin:
                                 filename=safe_name_str,
                                 file_size=actual_size,
                                 message_date=sr_item.date_iso,
-                                status="downloaded_only",
-                                details=f"Canal: {sr_item.channel_name} | Salvo em {path}",
+                                status=rec_status,
+                                details=rec_details,
+                                calibre_id=calibre_id,
                                 ext=sr_item.ext,
                                 source="global_search",
                             )
                         )
-                        self._emit(f"[{sr_item.channel_name}] Salvo em '{path}'.")
+                        if rec_status == "imported":
+                            self._emit(
+                                f"[{sr_item.channel_name}] Importado no Calibre e removido de '{path}'."
+                            )
+                        else:
+                            self._emit(f"[{sr_item.channel_name}] Salvo em '{path}'.")
                     else:
                         summary.errors_count += 1
                         self._emit(

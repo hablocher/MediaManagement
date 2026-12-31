@@ -409,12 +409,49 @@ def _migration_v5_suggestion_pool_caption(conn: sqlite3.Connection) -> None:
         pass
 
 
+def _migration_v6_suggestion_flags(conn: sqlite3.Connection) -> None:
+    """v6: adiciona flags dismissed e wishlisted em suggestion_pool + índice de canal."""
+    _add_column_if_missing(conn, "suggestion_pool", "dismissed", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_missing(conn, "suggestion_pool", "wishlisted", "INTEGER NOT NULL DEFAULT 0")
+    if _table_exists(conn, "suggestion_pool"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_suggestion_pool_channel ON suggestion_pool(channel_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_suggestion_pool_flags "
+            "ON suggestion_pool(dismissed, wishlisted, category)"
+        )
+
+
+def _migration_v7_watched_episodes(conn: sqlite3.Connection) -> None:
+    """v7: cria tabela watched_episodes para rastreio de séries e desenhos."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS watched_episodes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            series_name TEXT NOT NULL,
+            season INTEGER NOT NULL DEFAULT 1,
+            episode INTEGER NOT NULL DEFAULT 1,
+            file_path TEXT,
+            watched_at TEXT NOT NULL,
+            UNIQUE(series_name, season, episode)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_watched_series "
+        "ON watched_episodes(series_name, season, episode)"
+    )
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "calibre_libraries_and_media_indexes", _migration_v1_calibre_and_media_indexes),
     (2, "unified_settings_namespace_and_retention", _migration_v2_unified_settings_and_retention),
     (3, "media_items_and_unified_fts", _migration_v3_media_items),
     (4, "suggestion_pool_fts_and_indexes", _migration_v4_suggestion_pool_fts),
     (5, "suggestion_pool_caption", _migration_v5_suggestion_pool_caption),
+    (6, "suggestion_pool_flags", _migration_v6_suggestion_flags),
+    (7, "watched_episodes", _migration_v7_watched_episodes),
 ]
 
 

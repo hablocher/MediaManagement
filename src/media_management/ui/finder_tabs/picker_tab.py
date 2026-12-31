@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from media_management.calibre.picker import pick_random_calibre_book
+from media_management.calibre.picker import pick_random_calibre_book_from_libraries
 from media_management.database import UnifiedDatabase
 from media_management.finder.config_manager import ConfigManager
 from media_management.finder.file_picker import open_folder
@@ -571,9 +571,31 @@ class FinderPickerTab(QWidget):
             self._append_log(f"Buscando continuação no Telegram: '{query}'", "info")
             self.search_in_telegram_requested.emit(query)
 
+    def _find_calibre_library_name(self, file_path: str) -> Optional[str]:
+        norm_fp = str(file_path).replace("\\", "/").lower()
+        raw_libs = self.db.finder.get_setting("calibre_libraries", [])
+        if isinstance(raw_libs, list):
+            for entry in raw_libs:
+                if isinstance(entry, dict) and entry.get("path"):
+                    lp = str(entry["path"]).replace("\\", "/").rstrip("/").lower()
+                    if lp and norm_fp.startswith(lp + "/"):
+                        return str(entry.get("name") or Path(str(entry["path"])).name)
+        def_path = str(self.db.finder.get_setting("calibre_library_path", "") or "").strip()
+        if def_path:
+            lp = def_path.replace("\\", "/").rstrip("/").lower()
+            if lp and norm_fp.startswith(lp + "/"):
+                return Path(def_path).name
+        return None
+
     def _set_current_file(self, path: str) -> None:
         self._current_file = path
-        self.selected_label.setText(f"Selecionado: {path}")
+        cal_name = self._find_calibre_library_name(path)
+        if cal_name:
+            self.selected_label.setText(f"Selecionado ({cal_name}): {path}")
+            self.origin_label.setText(f"Biblioteca Calibre: {cal_name}")
+            self.origin_label.show()
+        else:
+            self.selected_label.setText(f"Selecionado: {path}")
         for btn in (
             self.btn_open_folder,
             self.btn_mark_read,
@@ -643,30 +665,48 @@ class FinderPickerTab(QWidget):
 
     def _on_pick_calibre_book(self) -> None:
         cfg = self.config_manager.load_config()
-        lib_path = str(
+        libs: List[Dict[str, str]] = []
+        raw_libs = self.db.finder.get_setting("calibre_libraries", [])
+        if isinstance(raw_libs, list):
+            for entry in raw_libs:
+                if isinstance(entry, dict) and entry.get("path"):
+                    libs.append(
+                        {
+                            "name": str(entry.get("name") or Path(entry["path"]).name),
+                            "path": str(entry["path"]).strip(),
+                        }
+                    )
+        default_lib = str(
             cfg.get("calibre_library_path")
             or self.db.finder.get_setting("calibre_library_path", "")
             or ""
         ).strip()
-        if not lib_path:
+        if default_lib and not any(
+            it["path"].replace("\\", "/").lower() == default_lib.replace("\\", "/").lower()
+            for it in libs
+        ):
+            libs.append({"name": Path(default_lib).name, "path": default_lib})
+
+        if not libs:
             QMessageBox.information(
                 self,
                 "Biblioteca Calibre",
-                "Defina a pasta da biblioteca Calibre em Media Finder → Configurações.",
+                "Cadastre ao menos uma biblioteca na aba Calibre.",
             )
             return
         keywords = _parse_keywords(self.keywords_edit.text())
-        book = pick_random_calibre_book(lib_path, keywords=keywords or None)
+        book = pick_random_calibre_book_from_libraries(libs, keywords=keywords or None)
         if not book:
-            self._append_log("Nenhum livro encontrado na biblioteca Calibre.", "warning")
+            self._append_log("Nenhum livro encontrado nas bibliotecas Calibre.", "warning")
             self._set_status("Nenhum livro encontrado", "warning")
             return
         meta = f"{book['title']} — {book['author']}"
         if book.get("series"):
             meta += f" ({book['series']} #{book.get('series_index')})"
+        lib_label = str(book.get("library_name") or "Calibre")
         self._current_file = book["file_path"]
-        self.selected_label.setText(f"Livro (Calibre): {meta}")
-        self.origin_label.setText(f"Formato: {book.get('format') or '?'} | Calibre")
+        self.selected_label.setText(f"Livro ({lib_label}): {meta}")
+        self.origin_label.setText(f"Formato: {book.get('format') or '?'} | Calibre: {lib_label}")
         self.origin_label.show()
         for btn in (self.btn_open_folder, self.btn_mark_read, self.btn_fav, self.btn_search_tg):
             btn.setEnabled(True)
@@ -682,7 +722,7 @@ class FinderPickerTab(QWidget):
             self._on_preview_ready(book["file_path"], QPixmap(cover), meta)
         else:
             self._on_preview_ready(book["file_path"], None, meta)
-        self._append_log(f"Livro sorteado (Calibre): {meta}", "success")
+        self._append_log(f"Livro sorteado (Calibre — {lib_label}): {meta}", "success")
         self._set_status("Pronto", "success")
 
     def _on_open_folder(self) -> None:
