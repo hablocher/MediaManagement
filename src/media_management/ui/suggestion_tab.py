@@ -354,8 +354,12 @@ class SuggestionTab(QWidget):
         self.btn_hide_pool.clicked.connect(self._hide_pool_table)
         self.btn_download_selected = QPushButton("Baixar selecionados")
         self.btn_download_selected.clicked.connect(self._on_download_selected)
+        self.btn_remove_wishlist = QPushButton("Remover da Wishlist")
+        self.btn_remove_wishlist.setVisible(False)
+        self.btn_remove_wishlist.clicked.connect(self._on_remove_selected_wishlist)
         bar_layout.addWidget(self.pool_results_lbl)
         bar_layout.addStretch()
+        bar_layout.addWidget(self.btn_remove_wishlist)
         bar_layout.addWidget(self.btn_download_selected)
         bar_layout.addWidget(self.btn_hide_pool)
         self.pool_results_bar.setVisible(False)
@@ -927,7 +931,7 @@ class SuggestionTab(QWidget):
             ):
                 self._fetch_context()
 
-    def search_pool(self, limit: int = 200) -> List[GlobalSearchResult]:
+    def search_pool(self, _checked: bool = False, limit: int = 200) -> List[GlobalSearchResult]:
         """Busca localmente no ``suggestion_pool`` (FTS5) aplicando os filtros atuais."""
         start_dt, end_dt = self._selected_date_range()
         rows, total = self.pool_repo.search(
@@ -963,6 +967,7 @@ class SuggestionTab(QWidget):
         self.pool_table.setSortingEnabled(was_sorting)
 
         msg = f"Busca local no pool: exibindo {len(self._pool_results)} de {total} resultado(s)."
+        self.btn_remove_wishlist.setVisible(False)
         self.pool_results_lbl.setText(msg)
         self.pool_results_bar.setVisible(True)
         self.pool_table.setVisible(True)
@@ -1008,17 +1013,34 @@ class SuggestionTab(QWidget):
         self.status_lbl.setText(label)
         return self._pool_results
 
-    def show_wishlist(self, limit: int = 200) -> List[GlobalSearchResult]:
+    def show_wishlist(self, _checked: bool = False, limit: int = 200) -> List[GlobalSearchResult]:
         rows, total = self.pool_repo.search(limit=limit, wishlisted_only=True)
+        self.btn_remove_wishlist.setVisible(True)
         return self._populate_pool_table(
             rows, f"Wishlist: exibindo {len(rows)} de {total} item(ns) salvos."
         )
+
+    def _on_remove_selected_wishlist(self) -> None:
+        selected_rows = sorted({idx.row() for idx in self.pool_table.selectionModel().selectedRows()})
+        removed = 0
+        for r in selected_rows:
+            file_item = self.pool_table.item(r, 0)
+            pos = file_item.data(Qt.ItemDataRole.UserRole) if file_item is not None else r
+            if isinstance(pos, int) and 0 <= pos < len(self._pool_results):
+                item = self._pool_results[pos]
+                self.pool_repo.set_wishlisted(item.channel_id, item.message_id, False)
+                removed += 1
+        if removed:
+            self.show_wishlist()
+            self.status_lbl.setText(f"{removed} item(ns) removido(s) da Wishlist.")
 
     def _on_add_wishlist(self) -> None:
         if self._current is None:
             return
         self.pool_repo.set_wishlisted(self._current.channel_id, self._current.message_id, True)
         self.status_lbl.setText(f"Salvo na Wishlist: {self._current.filename}")
+        if self.pool_table.isVisible() and self.pool_results_lbl.text().startswith("Wishlist:"):
+            self.show_wishlist()
 
     def _on_download_selected(self) -> None:
         selected_rows = sorted({idx.row() for idx in self.pool_table.selectionModel().selectedRows()})

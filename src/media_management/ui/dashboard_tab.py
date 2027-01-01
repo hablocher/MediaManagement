@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
+from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -23,7 +26,101 @@ from media_management.finder.collection_health import (
     find_cross_library_duplicates,
     get_collection_summary,
 )
+from media_management.finder.mark_consumed import sync_yac_read_status
 from media_management.finder.watch_tracker import WatchTracker
+from media_management.plugins.base import detect_media_type
+
+_INDEX_EXTS = {
+    ".cbr", ".cbz", ".cb7", ".cbt",
+    ".epub", ".mobi", ".azw", ".azw3", ".fb2", ".lit", ".pdf",
+    ".mkv", ".mp4", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v",
+}
+
+
+class _ReindexWorker(QThread):
+    """Varre bibliotecas configuradas em background e atualiza ``media_items``."""
+
+    done = pyqtSignal(int)
+
+    def __init__(self, db_path: Path, roots: list[str], parent=None) -> None:
+        super().__init__(parent)
+        self._db_path = db_path
+        self._roots = roots
+
+    def run(self) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        batch: list[tuple] = []
+        seen: set[str] = set()
+        for root_str in self._roots:
+            root = Path(root_str)
+            if not root.is_dir():
+                continue
+            try:
+                for p in root.rglob("*"):
+                    if not p.is_file() or p.suffix.lower() not in _INDEX_EXTS:
+                        continue
+                    norm = str(p).lower()
+                    if norm in seen:
+                        continue
+                    seen.add(norm)
+                    try:
+                        st = p.stat()
+                        fsize, fmtime = int(st.st_size), float(st.st_mtime)
+                    except OSError:
+                        fsize, fmtime = 0, 0.0
+                    is_read = 1 if p.name.startswith(("L_", "l_", "W_", "w_")) else 0
+                    batch.append(
+                        (
+                            str(p),
+                            p.name,
+                            detect_media_type(p),
+                            p.suffix.lower(),
+                            fsize,
+                            fmtime,
+                            "reindex",
+                            is_read,
+                            now_iso,
+                            now_iso,
+                        )
+                    )
+            except OSError:
+                continue
+
+        if batch:
+            with UnifiedDatabase(self._db_path) as db:
+                with db.finder.transaction() as conn:
+                    conn.executemany(
+                        """
+                        INSERT INTO media_items
+                            (path, name, media_type, ext, size, mtime, source, is_read, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(path) DO UPDATE SET
+                            name = excluded.name,
+                            media_type = excluded.media_type,
+                            ext = excluded.ext,
+                            size = excluded.size,
+                            mtime = excluded.mtime,
+                            is_read = excluded.is_read,
+                            updated_at = excluded.updated_at
+                        """,
+                        batch,
+                    )
+        self.done.emit(len(batch))
+
+
+class _YacSyncWorker(QThread):
+    """Sincroniza quadrinhos com prefixo L_ no banco unificado e nos library.ydb do YAC."""
+
+    done = pyqtSignal(dict)
+
+    def __init__(self, db_path: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._db_path = db_path
+
+    def run(self) -> None:
+        with UnifiedDatabase(self._db_path) as db:
+            stats = sync_yac_read_status(db)
+        self.done.emit(stats)
 
 
 class DashboardTab(QWidget):
@@ -33,6 +130,8 @@ class DashboardTab(QWidget):
         super().__init__(parent)
         self.db = db
         self.watch_tracker = WatchTracker(db)
+        self._reindex_worker: Optional[_ReindexWorker] = None
+        self._yac_sync_worker: Optional[_YacSyncWorker] = None
         self._cards: dict[str, QLabel] = {}
         self._build_ui()
         self.refresh()
@@ -63,9 +162,16 @@ class DashboardTab(QWidget):
         subtitle.setObjectName("pageSubtitle")
         header.addWidget(title)
         header.addWidget(subtitle)
+        self.btn_reindex = QPushButton("Reindexar bibliotecas")
+        self.btn_reindex.setObjectName("primaryButton")
+        self.btn_reindex.clicked.connect(self._on_reindex)
+        self.btn_sync_yac = QPushButton("Sincronizar L_ → YAC")
+        self.btn_sync_yac.clicked.connect(self._on_sync_yac)
         btn_refresh = QPushButton("Atualizar")
         btn_refresh.clicked.connect(self.refresh)
         top.addLayout(header, stretch=1)
+        top.addWidget(self.btn_reindex)
+        top.addWidget(self.btn_sync_yac)
         top.addWidget(btn_refresh)
         layout.addLayout(top)
 
@@ -108,6 +214,83 @@ class DashboardTab(QWidget):
         wh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         wh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.watch_table, stretch=1)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setObjectName("pageSubtitle")
+        layout.addWidget(self.status_lbl)
+
+    def _collect_library_roots(self) -> list[str]:
+        roots: list[str] = []
+        seen: set[str] = set()
+        for list_key, def_key in (
+            ("yac_libraries", "yac_library_path"),
+            ("movie_libraries", "movie_library_path"),
+            ("series_libraries", "series_library_path"),
+            ("cartoon_libraries", "cartoon_library_path"),
+        ):
+            raw = self.db.finder.get_setting(list_key, [])
+            if isinstance(raw, list):
+                for it in raw:
+                    if isinstance(it, dict) and it.get("path"):
+                        p = str(it["path"]).strip()
+                        norm = p.replace("\\", "/").rstrip("/").lower()
+                        if p and norm not in seen:
+                            seen.add(norm)
+                            roots.append(p)
+            dval = str(self.db.finder.get_setting(def_key, "") or "").strip()
+            if dval:
+                norm = dval.replace("\\", "/").rstrip("/").lower()
+                if norm not in seen:
+                    seen.add(norm)
+                    roots.append(dval)
+        return roots
+
+    def _on_reindex(self) -> None:
+        if self._reindex_worker is not None:
+            return
+        roots = self._collect_library_roots()
+        if not roots:
+            self.status_lbl.setText("Nenhuma biblioteca configurada na aba 'Bibliotecas'.")
+            return
+        self.btn_reindex.setEnabled(False)
+        self.status_lbl.setText(f"Reindexando {len(roots)} biblioteca(s) em background...")
+        worker = _ReindexWorker(Path(self.db.db_path), roots, parent=self)
+        worker.done.connect(self._on_reindex_done)
+        worker.finished.connect(worker.deleteLater)
+        self._reindex_worker = worker
+        worker.start()
+
+    def _on_reindex_done(self, count: int) -> None:
+        self._reindex_worker = None
+        self.btn_reindex.setEnabled(True)
+        self.refresh()
+        self.status_lbl.setText(f"Reindexação concluída: {count} arquivo(s) catalogado(s).")
+
+    def _on_sync_yac(self) -> None:
+        if self._yac_sync_worker is not None:
+            return
+        self.btn_sync_yac.setEnabled(False)
+        self.status_lbl.setText("Sincronizando quadrinhos L_ com banco e YAC Library...")
+        worker = _YacSyncWorker(Path(self.db.db_path), parent=self)
+        worker.done.connect(self._on_sync_yac_done)
+        worker.finished.connect(worker.deleteLater)
+        self._yac_sync_worker = worker
+        worker.start()
+
+    def _on_sync_yac_done(self, stats: dict) -> None:
+        self._yac_sync_worker = None
+        self.btn_sync_yac.setEnabled(True)
+        self.refresh()
+        warns = stats.get("warnings") or []
+        msg = (
+            f"YAC sincronizado: {stats.get('found', 0)} L_ encontrado(s) | "
+            f"{stats.get('db_marked', 0)} novo(s) no DB | "
+            f"{stats.get('yac_updated', 0)} atualizado(s) no YAC | "
+            f"{stats.get('yac_missing', 0)} ausente(s)."
+        )
+        if warns:
+            msg += f" Avisos: {'; '.join(warns)}"
+        self.status_lbl.setText(msg)
 
     def refresh(self) -> None:
         summary = get_collection_summary(self.db)

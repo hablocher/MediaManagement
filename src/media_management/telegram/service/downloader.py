@@ -51,9 +51,14 @@ class DownloaderMixin:
             speed = current / elapsed
             if total > 0:
                 pct = (current / total) * 100.0
+                eta_part = ""
+                if 0 < current < total and speed > 1:
+                    rem_s = int((total - current) / speed)
+                    mins, secs = divmod(rem_s, 60)
+                    eta_part = f" | ETA {mins:02d}:{secs:02d}"
                 text = (
                     f"{label_prefix}: {pct:.0f}% "
-                    f"({format_bytes(current)} / {format_bytes(total)} — {format_bytes(speed)}/s)"
+                    f"({format_bytes(current)} / {format_bytes(total)} — {format_bytes(speed)}/s{eta_part})"
                 )
                 self._emit_progress(int(current), int(total), text)
                 bucket = int(pct // 25)
@@ -76,6 +81,27 @@ class DownloaderMixin:
                     self._emit(f"[PROGRESSO] {text}")
 
         return _cb
+
+    async def _download_with_large_parts(
+        self,
+        message,
+        file_path: str,
+        progress_cb,
+        expected_size: int = 0,
+    ) -> Optional[str]:
+        """Baixa usando blocos oficiais de 512 KB na mesma conexão (fallback p/ download_media)."""
+        client = getattr(message, "client", None)
+        doc = getattr(message, "document", None)
+        if client is not None and doc is not None and hasattr(client, "download_file"):
+            result = await client.download_file(
+                doc,
+                file=file_path,
+                part_size_kb=512,
+                file_size=expected_size or getattr(doc, "size", None),
+                progress_callback=progress_cb,
+            )
+            return result if isinstance(result, str) else file_path
+        return await message.download_media(file=file_path, progress_callback=progress_cb)
 
     async def _download_media_atomic(
         self,
@@ -112,8 +138,11 @@ class DownloaderMixin:
                         return None
 
             try:
-                tmp_path = await message.download_media(
-                    file=part_path, progress_callback=progress_cb
+                tmp_path = await self._download_with_large_parts(
+                    message,
+                    file_path=part_path,
+                    progress_cb=progress_cb,
+                    expected_size=expected_size,
                 )
                 if tmp_path and os.path.exists(tmp_path):
                     if expected_size > 0:

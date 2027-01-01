@@ -15,6 +15,10 @@ from media_management.plugins.base import detect_media_type
 _BRACKET_RE = re.compile(r"\[[^\]]*\]|\([^\)]*\)")
 _LEADING_READ_RE = re.compile(r"^(?:L_|l_)")
 
+# Cache leve por (caminho_db, mtime) para evitar releituras em sorteios rápidos
+_CALIBRE_TITLES_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+_YAC_FILES_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+
 
 def _clean_stem(filename: str) -> str:
     stem = Path(str(filename)).stem
@@ -44,20 +48,29 @@ def check_book_in_calibre(filename: str, library_path: str) -> Optional[str]:
     if len(title_norm) < 3:
         return None
 
-    uri = meta_db.resolve().as_uri() + "?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=5)
     try:
-        rows = con.execute(
-            "SELECT title FROM books WHERE lower(title) LIKE ? LIMIT 5",
-            (f"%{title_raw.lower()}%",),
-        ).fetchall()
-        for (book_title,) in rows:
-            if normalize_text(str(book_title)) == title_norm or title_norm in normalize_text(str(book_title)):
-                return str(book_title)
-    except sqlite3.Error:
+        mtime = meta_db.stat().st_mtime
+    except OSError:
         return None
-    finally:
-        con.close()
+    cache_key = str(meta_db.resolve())
+    cached = _CALIBRE_TITLES_CACHE.get(cache_key)
+    if cached is not None and cached[0] == mtime:
+        entries = cached[1]
+    else:
+        uri = meta_db.resolve().as_uri() + "?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            rows = con.execute("SELECT title FROM books").fetchall()
+            entries = [(str(t), normalize_text(str(t))) for (t,) in rows if t]
+            _CALIBRE_TITLES_CACHE[cache_key] = (mtime, entries)
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+
+    for orig_title, norm_title in entries:
+        if norm_title == title_norm or title_norm in norm_title:
+            return orig_title
     return None
 
 
@@ -88,23 +101,28 @@ def check_comic_in_yac(
 
     ydb = _resolve_yac_db(library_path)
     if ydb is not None:
-        uri = ydb.resolve().as_uri() + "?mode=ro"
-        con = sqlite3.connect(uri, uri=True, timeout=5)
         try:
-            stem_q = _clean_stem(filename).lower()
-            rows = con.execute(
-                "SELECT fileName FROM comic WHERE lower(fileName) LIKE ? LIMIT 10",
-                (f"%{stem_q}%",),
-            ).fetchall()
-            for (fname,) in rows:
-                if normalize_text(_clean_stem(str(fname))) == norm_target:
-                    return str(fname)
-            if rows:
-                return str(rows[0][0])
-        except sqlite3.Error:
-            pass
-        finally:
-            con.close()
+            mtime = ydb.stat().st_mtime
+        except OSError:
+            mtime = -1.0
+        cache_key = str(ydb.resolve())
+        cached = _YAC_FILES_CACHE.get(cache_key)
+        if cached is not None and cached[0] == mtime:
+            entries = cached[1]
+        else:
+            uri = ydb.resolve().as_uri() + "?mode=ro"
+            con = sqlite3.connect(uri, uri=True, timeout=5)
+            try:
+                rows = con.execute("SELECT fileName FROM comic").fetchall()
+                entries = [(str(fn), normalize_text(_clean_stem(str(fn)))) for (fn,) in rows if fn]
+                _YAC_FILES_CACHE[cache_key] = (mtime, entries)
+            except sqlite3.Error:
+                entries = []
+            finally:
+                con.close()
+        for orig_fn, norm_fn in entries:
+            if norm_fn == norm_target or norm_target in norm_fn:
+                return orig_fn
 
     # Fallback: índice local no UnifiedDatabase (media_items / cached_files)
     if db is not None:

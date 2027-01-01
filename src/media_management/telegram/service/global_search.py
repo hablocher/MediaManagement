@@ -407,48 +407,6 @@ class GlobalSearchMixin:
         finally:
             await self._safe_disconnect(client)
 
-    async def fetch_message_context(
-        self, channel_id: int, message_id: int, previous_count: int = 2
-    ) -> str:
-        """Busca o post do arquivo e até ``previous_count`` posts anteriores em 1 única chamada RPC.
-
-        Retorna os blocos formatados em ordem cronológica (mais antigo -> post do arquivo).
-        """
-        target_id = int(message_id)
-        min_id = max(1, target_id - max(0, int(previous_count)))
-        ids = list(range(min_id, target_id + 1))
-        client = self._create_client()
-        try:
-            await client.start()
-            messages = await client.get_messages(int(channel_id), ids=ids)
-            if not isinstance(messages, list):
-                messages = [messages]
-            by_id = {
-                int(getattr(m, "id", 0) or 0): m for m in messages if m is not None
-            }
-            blocks: List[str] = []
-            for mid in ids:
-                msg = by_id.get(mid)
-                if msg is None:
-                    continue
-                txt = str(
-                    getattr(msg, "message", None) or getattr(msg, "text", None) or ""
-                ).strip()
-                if not txt:
-                    continue
-                date_lbl, _ = self._format_local_date(getattr(msg, "date", None))
-                tag = "Post do arquivo" if mid == target_id else f"Post anterior (#{mid})"
-                header = f"{tag} • {date_lbl}" if date_lbl else tag
-                blocks.append(f"[{header}]\n{txt}")
-            return "\n\n".join(blocks)
-        except errors.FloodWaitError as exc:
-            self._emit(
-                f"[CONTEXTO] FloodWait ({exc.seconds}s) — consulta cancelada para proteger a conta."
-            )
-            return ""
-        finally:
-            await self._safe_disconnect(client)
-
     async def download_search_results(
         self,
         results: Sequence[GlobalSearchResult],

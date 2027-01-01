@@ -142,7 +142,7 @@ def test_suggestion_pool_caption_migration_v5_and_fts_search(tmp_path: Path) -> 
         assert rows2[0][0].caption == "Clássico restaurado em 4K"
 
 
-def test_fetch_message_context_falls_back_to_previous_post() -> None:
+def test_fetch_message_posts_returns_ordered_posts() -> None:
     import asyncio
     from types import SimpleNamespace
     from media_management.telegram.service.global_search import GlobalSearchMixin
@@ -153,18 +153,24 @@ def test_fetch_message_context_falls_back_to_previous_post() -> None:
         async def start(self):
             return None
 
+        async def get_entity(self, channel_id):
+            return channel_id
+
         async def get_messages(self, channel_id, ids):
             captured["channel_id"] = channel_id
             captured["ids"] = ids
             return [
-                SimpleNamespace(id=100, message="Texto do arquivo", text="", date=None),
-                SimpleNamespace(id=99, message="Sinopse do post anterior", text="", date=None),
-                SimpleNamespace(id=98, message="Capa / anúncio", text="", date=None),
+                SimpleNamespace(id=100, message="Texto do arquivo", text="", date=None, photo=None, views=10),
+                SimpleNamespace(id=99, message="Sinopse do post anterior", text="", date=None, photo=None, views=12),
+                SimpleNamespace(id=98, message="Capa / anúncio", text="", date=None, photo=None, views=15),
             ]
 
     class _Dummy(GlobalSearchMixin):
         def _create_client(self):
             return _FakeClient()
+
+        def _extract_document_info(self, _msg):
+            return None
 
         def _format_local_date(self, _dt):
             return ("", "")
@@ -175,9 +181,10 @@ def test_fetch_message_context_falls_back_to_previous_post() -> None:
         async def _safe_disconnect(self, _client):
             pass
 
-    txt = asyncio.run(_Dummy().fetch_message_context(channel_id=-1001, message_id=100))
+    posts = asyncio.run(_Dummy().fetch_message_posts(channel_id=-1001, message_id=100))
     assert captured == {"channel_id": -1001, "ids": [98, 99, 100]}
-    assert txt.index("Capa / anúncio") < txt.index("Sinopse do post anterior") < txt.index("Texto do arquivo")
+    assert [p["text"] for p in posts] == ["Capa / anúncio", "Sinopse do post anterior", "Texto do arquivo"]
+    assert posts[-1]["is_target"] is True
 
 
 def test_message_posts_worker_supports_64bit_channel_id() -> None:

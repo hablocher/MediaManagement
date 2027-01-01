@@ -7,12 +7,15 @@ Este documento descreve a arquitetura interna do `MediaManagement`, sua organiza
 O `MediaManagement` é um aplicativo desktop PyQt6 organizado por responsabilidade, com um único banco SQLite (`media_management.db`) em modo WAL:
 
 ```text
-MediaManagementWindow (QMainWindow — barra lateral + QStackedWidget)
-├── Media Finder        (ui/finder_tabs/picker_tab.py + panels.py + history_panel.py)
-├── Sugestão Telegram   (ui/suggestion_tab.py)
+MediaManagementWindow (QMainWindow — tela cheia borderless, barra lateral + QStackedWidget)
+├── Media Finder        (ui/finder_tabs/picker_tab.py + reading_list_tab.py + panels.py + history_panel.py)
+├── Sugestão Telegram   (ui/suggestion_tab.py + telegram/suggestion_pool.py)
 ├── Telegram            (ui/telegram_tabs/main_window.py — Qt.WindowType.Widget)
 ├── Calibre             (ui/calibre_tab.py)
-└── Plugins             (ui/plugins_tab.py)
+├── Bibliotecas         (ui/libraries_tab.py — YAC, Filmes, Séries, Desenhos)
+├── Plugins             (ui/plugins_tab.py)
+├── Dashboard           (ui/dashboard_tab.py — métricas, duplicatas, WatchTracker, Reindexar)
+└── Nuvem               (ui/cloud_tab.py — WebDAV, Google Drive v3, OneDrive Graph)
 ```
 
 ## Camada Central (`src/media_management/`)

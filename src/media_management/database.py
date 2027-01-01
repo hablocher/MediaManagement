@@ -14,9 +14,22 @@ Os nomes de tabelas não colidem entre os dois domínios.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
+
+
+@contextmanager
+def open_readonly(db_path: str | Path, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
+    """Abre um banco SQLite em modo somente leitura (``?mode=ro``) com fechamento garantido."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 from media_management.finder.database import Database as FinderDatabase
 from media_management.paths import get_default_db_path

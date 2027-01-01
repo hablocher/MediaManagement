@@ -9,7 +9,12 @@ Aplicação desktop em **Python + PyQt6 + Telethon + SQLite (WAL)** para descobe
 ## Principais Módulos
 
 ### Media Finder
-Seleção aleatória ou sequencial inteligente de arquivos locais e compactados (`.cbr`, `.cbz`, `.zip`, `.rar`, vídeos e PDFs), com busca rápida via SQLite FTS5, favoritos, presets, progresso por coleção, estatísticas, prévia assíncrona em background (imagens, quadrinhos, PDFs, vídeos via `ffmpeg` e capas via TMDb) e histórico categorizado (Quadrinhos, Filmes, Livros).
+Seleção aleatória (100% aleatória e instantânea via índice SQLite) ou sequencial (sempre o menor número não lido da mesma coleção, respeitando **`Excluir prefixo:`** e registros lidos), busca rápida via SQLite FTS5, favoritos, presets, progresso, estatísticas, prévia assíncrona em background e histórico categorizado (Quadrinhos, Filmes, Livros).
+
+- **Aba `Em Andamento`:** permite fixar pastas de sagas/séries, sincronizar automaticamente arquivos com `L_`/`W_` no banco (`read_files`, `cached_files`/FTS5 e `media_items`), visualizar diferenciação visual (lido, próximo, pendente), abrir o próximo não lido, buscar edições faltantes no Telegram e marcar/desmarcar leitura com um clique.
+- **Marcação inteligente (`Marcar como lido` / `Marcar como assistido`):** quadrinhos recebem prefixo `L_`, livros recebem a tag `LIDO` no Calibre (preservando tags existentes) e vídeos (filmes, séries e desenhos) recebem prefixo `W_` junto com suas legendas companheiras.
+- **Menu contextual global:** clique com o botão direito em qualquer célula de qualquer tabela para copiar o valor da célula ou a linha inteira.
+- **Modo tela cheia *borderless*:** inicialização limpa em tela cheia com **`Esc`** para sair e **`F11`** para alternar.
 
 ![Media Finder](docs/screenshots/media_finder.png)
 
@@ -38,11 +43,22 @@ Gerenciamento de múltiplas bibliotecas com definição de biblioteca padrão pa
 
 ![Bibliotecas](docs/screenshots/calibre.png)
 
+### Bibliotecas (YAC Library, Filmes, Séries e Desenhos Animados)
+Página dedicada (separada de **Calibre**) para cadastrar múltiplas bibliotecas e definir a padrão de cada categoria:
+
+- **Quadrinhos (YAC Library):** aceita tanto a raiz quanto a subpasta `.yacreaderlibrary` (`library.ydb`).
+- **Filmes, Séries e Desenhos Animados:** utilizadas pelo classificador automático (`video_classifier.py`), pelo `SmartOrganizerPlugin`, pela verificação de posse na **Sugestão Telegram** e pela movimentação automática pós-download (incluindo legenda companheira).
+
+### Dashboard e Nuvem
+- **Dashboard:** métricas consolidadas do pool, Wishlist, Triagem Manual, progresso de séries/desenhos (`WatchTracker`), detecção de duplicatas cross-library e botão **`Reindexar bibliotecas`** em background (`QThread`).
+- **Nuvem (WebDAV, Google Drive API v3 e OneDrive Graph):** listagem, navegação por pastas, prévia de imagem em memória e download sem acionar sincronização de placeholders locais (credenciais apenas em memória ou variáveis de ambiente).
+
 ### Plugins Pós-Download e Edições Faltantes
 Pipeline extensível de plugins encadeados por prioridade, com execução automática em background após downloads (`downloaded > 0`) e execução manual em arquivo ou pasta:
 
-- **Importador Calibre (`calibre_importer`, p=10):** importa ebooks baixados para a biblioteca Calibre configurada.
-- **Organizador Inteligente (`smart_organizer`, p=20):** analisa a estrutura de pastas de destino (3 camadas: correspondência determinística de séries existentes, heurística de nomes e fallback opcional por IA) para mover quadrinhos e filmes.
+- **Verificador de Integridade (`integrity_checker`, p=5):** valida tamanho e cabeçalhos de `.cbz`, `.cbr`, `.epub`, `.pdf` e `.zip` antes de importar ou mover.
+- **Importador Calibre (`calibre_importer`, p=10):** importa ebooks baixados para a biblioteca Calibre padrão (e remove o arquivo da pasta de download após importar).
+- **Organizador Inteligente (`smart_organizer`, p=20):** analisa a estrutura de pastas de destino (3 camadas) e usa `video_classifier.py` para rotear filmes, séries e desenhos.
 - **Renomeador de Quadrinhos (`comic_renamer`, p=30):** padroniza nomes no formato `[L_]<Nome da Série> #<NNN> (<Ano>).<ext>` (suportando decimais como `#016.5`, preservando `L_` e extensão original, evitando falsos positivos com anos ou algarismos romanos, removendo tags de scan/duplicatas e sem sobrescrever arquivos existentes).
 - **Edições Faltantes:** analisa a coleção local para identificar números ausentes e preencher buscas no Telegram.
 

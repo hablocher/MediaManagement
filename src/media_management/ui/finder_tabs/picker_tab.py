@@ -32,6 +32,8 @@ from media_management.database import UnifiedDatabase
 from media_management.finder.config_manager import ConfigManager
 from media_management.finder.file_picker import open_folder
 from media_management.finder.library_service import LibraryService
+from media_management.finder.mark_consumed import mark_item_consumed
+from media_management.plugins.base import detect_media_type
 from media_management.integrations.pipeline import (
     get_collection_search_query,
     get_telegram_origin_for_file,
@@ -40,6 +42,7 @@ from media_management.paths import get_assets_dir
 
 from .helpers import open_path_default, parse_csv_list
 from .history_panel import HistoryPanel
+from .reading_list_tab import ReadingListPanel
 from .panels import (
     AdvancedSettingsPanel,
     FavoritesPanel,
@@ -212,6 +215,10 @@ class FinderPickerTab(QWidget):
         self.btn_search_tg.setToolTip("Buscar continuação/volumes desta série no Telegram")
         self.btn_search_tg.clicked.connect(self._on_search_in_telegram)
         self.btn_search_tg.setEnabled(False)
+        self.btn_track_folder = QPushButton("Acompanhar pasta")
+        self.btn_track_folder.setToolTip("Adiciona a pasta deste arquivo à aba 'Em Andamento' e sincroniza no database")
+        self.btn_track_folder.clicked.connect(self._on_track_folder)
+        self.btn_track_folder.setEnabled(False)
         self.btn_calibre_book = QPushButton("Sortear Livro (Calibre)")
         self.btn_calibre_book.setToolTip("Sorteia um livro aleatório da biblioteca Calibre")
         self.btn_calibre_book.clicked.connect(self._on_pick_calibre_book)
@@ -222,6 +229,7 @@ class FinderPickerTab(QWidget):
             self.btn_open_folder,
             self.btn_mark_read,
             self.btn_fav,
+            self.btn_track_folder,
             self.btn_search_tg,
         ):
             actions_layout.addWidget(btn)
@@ -291,6 +299,7 @@ class FinderPickerTab(QWidget):
             on_open=self._open_and_select,
             on_mark_read=self._mark_path_read,
             on_toggle_fav=self._toggle_path_fav,
+            on_track_folder=lambda p: self._track_folder_path(str(Path(p).parent)),
             parent=self,
         )
         splitter.addWidget(self.history_panel)
@@ -321,7 +330,12 @@ class FinderPickerTab(QWidget):
             parent=self,
         )
 
+        self.reading_panel = ReadingListPanel(self.db)
+        self.reading_panel.search_in_telegram_requested.connect(
+            self.search_in_telegram_requested.emit
+        )
         self.tabs.addTab(picker_page, "Sortear")
+        self.tabs.addTab(self.reading_panel, "Em Andamento")
         self.tabs.addTab(self.favorites_panel, "Favoritos")
         self.tabs.addTab(self.search_panel, "Busca Rápida")
         self.tabs.addTab(self.presets_panel, "Presets")
@@ -612,10 +626,17 @@ class FinderPickerTab(QWidget):
             self.origin_label.show()
         else:
             self.selected_label.setText(f"Selecionado: {path}")
+        if hasattr(self, "btn_mark_read"):
+            self.btn_mark_read.setText(
+                "Marcar como assistido"
+                if detect_media_type(Path(path)) == "movie"
+                else "Marcar como lido"
+            )
         for btn in (
             self.btn_open_folder,
             self.btn_mark_read,
             self.btn_fav,
+            self.btn_track_folder,
             self.btn_search_tg,
         ):
             btn.setEnabled(True)
@@ -741,6 +762,16 @@ class FinderPickerTab(QWidget):
         self._append_log(f"Livro sorteado (Calibre — {lib_label}): {meta}", "success")
         self._set_status("Pronto", "success")
 
+    def _track_folder_path(self, folder: str) -> None:
+        self.reading_panel.add_folder_path(folder)
+        self.tabs.setCurrentWidget(self.reading_panel)
+        self._append_log(f"Pasta adicionada em 'Em Andamento': {folder}", "success")
+
+    def _on_track_folder(self) -> None:
+        if not self._current_file:
+            return
+        self._track_folder_path(str(Path(self._current_file).parent))
+
     def _on_open_folder(self) -> None:
         if self._current_file:
             target = (
@@ -751,8 +782,18 @@ class FinderPickerTab(QWidget):
             open_folder(target)
 
     def _mark_path_read(self, path: str) -> None:
-        self.library.mark_file_read(path)
-        self._append_log(f"Marcado como lido: {Path(path).name}", "success")
+        outcome = mark_item_consumed(self.db, path)
+        if self._current_file and self._current_file == path:
+            self._current_file = outcome.final_path
+            if outcome.renamed:
+                self._set_current_file(outcome.final_path)
+        for msg in outcome.messages:
+            self._append_log(msg, "success")
+        for warn in outcome.warnings:
+            self._append_log(warn, "warning")
+        self._refresh_history()
+        status_txt = "Marcado como assistido" if outcome.media_type == "movie" else "Marcado como lido"
+        self._set_status(status_txt, "success")
 
     def _toggle_path_fav(self, path: str) -> None:
         added = self.library.toggle_favorite(path)

@@ -286,9 +286,10 @@ def test_suggestion_tab_search_pool_filters_and_selects_row(tmp_path: Path) -> N
             )
 
         tab.kw_edit.setText("batman")
+        tab.btn_search_pool.click()  # simula sinal clicked(bool=False) do Qt
+        assert tab.pool_table.rowCount() == 2
         results = tab.search_pool()
         assert [r.filename for r in results] == ["Batman #002 (2025).cbr", "Batman #001 (2025).cbr"]
-        assert tab.pool_table.rowCount() == 2
 
         tab.pool_table.selectRow(1)
         tab._on_pool_row_selected()

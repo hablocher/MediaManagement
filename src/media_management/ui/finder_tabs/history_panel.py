@@ -43,6 +43,7 @@ class HistoryPanel(QGroupBox):
         on_open: Callable[[str], None],
         on_mark_read: Callable[[str], None],
         on_toggle_fav: Callable[[str], None],
+        on_track_folder: Optional[Callable[[str], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__("Histórico", parent)
@@ -51,6 +52,7 @@ class HistoryPanel(QGroupBox):
         self._on_open = on_open
         self._on_mark_read = on_mark_read
         self._on_toggle_fav = on_toggle_fav
+        self._on_track_folder = on_track_folder
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -147,13 +149,21 @@ class HistoryPanel(QGroupBox):
                 act_folder.triggered.connect(lambda _chk=False, p=file_path: open_folder(p))
                 menu.addAction(act_folder)
 
-                act_read = QAction("Marcar como lido", menu)
+                read_label = "Marcar como assistido" if key == "movie" else "Marcar como lido"
+                act_read = QAction(read_label, menu)
                 act_read.triggered.connect(lambda _chk=False, p=file_path: self._on_mark_read(p))
                 menu.addAction(act_read)
 
                 act_fav = QAction("Favoritar / Desfavoritar", menu)
                 act_fav.triggered.connect(lambda _chk=False, p=file_path: self._on_toggle_fav(p))
                 menu.addAction(act_fav)
+
+                if self._on_track_folder is not None:
+                    act_track = QAction("Acompanhar pasta", menu)
+                    act_track.triggered.connect(
+                        lambda _chk=False, p=file_path: self._on_track_folder(p)
+                    )
+                    menu.addAction(act_track)
 
                 act_copy = QAction("Copiar caminho", menu)
                 act_copy.triggered.connect(
