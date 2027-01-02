@@ -384,6 +384,9 @@ def mark_item_consumed(
             res.messages.append(yac_msg)
         if yac_warn:
             res.warnings.append(yac_warn)
+        from media_management.integrations.mastodon_poster import post_media_consumed_if_enabled
+
+        post_media_consumed_if_enabled(db, res.final_path, media_type="comic", async_send=True)
         res.messages.append(f"Marcado como lido: {Path(res.final_path).name}")
         return res
 
@@ -394,6 +397,9 @@ def mark_item_consumed(
             res.messages.append(msg)
         if warn:
             res.warnings.append(warn)
+        from media_management.integrations.mastodon_poster import post_media_consumed_if_enabled
+
+        post_media_consumed_if_enabled(db, str(p), media_type="book", async_send=True)
         res.messages.append(f"Livro marcado como lido: {p.name}")
         return res
 
@@ -421,6 +427,9 @@ def mark_item_consumed(
                 res.messages.append(f"Legenda renomeada: '{Path(s).name}'")
         if warn:
             res.warnings.append(warn)
+        from media_management.integrations.mastodon_poster import post_media_consumed_if_enabled
+
+        post_media_consumed_if_enabled(db, res.final_path, media_type="movie", async_send=True)
         res.messages.append(f"Marcado como assistido: {Path(res.final_path).name}")
         return res
 

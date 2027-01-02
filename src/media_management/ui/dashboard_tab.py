@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -9,11 +10,14 @@ from typing import Optional
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
+    QDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -28,6 +32,10 @@ from media_management.finder.collection_health import (
 )
 from media_management.finder.mark_consumed import sync_yac_read_status
 from media_management.finder.watch_tracker import WatchTracker
+from media_management.integrations.mastodon_poster import (
+    has_required_credentials as has_mastodon_credentials,
+    post_status as post_mastodon_status,
+)
 from media_management.plugins.base import detect_media_type
 
 _INDEX_EXTS = {
@@ -123,6 +131,57 @@ class _YacSyncWorker(QThread):
         self.done.emit(stats)
 
 
+class _MastodonTestPostWorker(QThread):
+    """Envia um post de teste ao Mastodon em paralelo sem bloquear a UI."""
+
+    done = pyqtSignal(object)
+
+    def run(self) -> None:
+        res = post_mastodon_status("🧪 Teste de integração do MediaManagement.")
+        self.done.emit(res)
+
+
+class _MastodonLogDialog(QDialog):
+    """Janela de inspeção rápida dos logs de publicação no Mastodon."""
+
+    def __init__(self, log_path: Path, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Log de Postagens no Mastodon")
+        self.resize(760, 420)
+        self._log_path = log_path
+        lay = QVBoxLayout(self)
+        self._edit = QPlainTextEdit()
+        self._edit.setReadOnly(True)
+        self._edit.setStyleSheet("font-family: Consolas, monospace; font-size: 11px;")
+        lay.addWidget(self._edit, stretch=1)
+
+        btns = QHBoxLayout()
+        btn_reload = QPushButton("Atualizar")
+        btn_reload.clicked.connect(self.reload)
+        btn_close = QPushButton("Fechar")
+        btn_close.clicked.connect(self.close)
+        btns.addStretch()
+        btns.addWidget(btn_reload)
+        btns.addWidget(btn_close)
+        lay.addLayout(btns)
+        self.reload()
+
+    def reload(self) -> None:
+        if not self._log_path.is_file():
+            self._edit.setPlainText(f"Arquivo de log não encontrado: {self._log_path}")
+            return
+        try:
+            lines = self._log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            self._edit.setPlainText(f"Erro ao ler log: {exc}")
+            return
+        matched = [ln for ln in lines if ("Mastodon" in ln or "mastodon_poster" in ln)]
+        if matched:
+            self._edit.setPlainText("\n".join(matched[-200:]))
+        else:
+            self._edit.setPlainText("Nenhum registro de postagem no Mastodon encontrado ainda.")
+
+
 class DashboardTab(QWidget):
     """Visão geral da coleção, duplicatas potenciais e séries/desenhos assistidos."""
 
@@ -132,6 +191,7 @@ class DashboardTab(QWidget):
         self.watch_tracker = WatchTracker(db)
         self._reindex_worker: Optional[_ReindexWorker] = None
         self._yac_sync_worker: Optional[_YacSyncWorker] = None
+        self._mastodon_test_worker: Optional[_MastodonTestPostWorker] = None
         self._cards: dict[str, QLabel] = {}
         self._build_ui()
         self.refresh()
@@ -174,6 +234,33 @@ class DashboardTab(QWidget):
         top.addWidget(self.btn_sync_yac)
         top.addWidget(btn_refresh)
         layout.addLayout(top)
+
+        m_row = QHBoxLayout()
+        self.mastodon_autopost_chk = QCheckBox(
+            "Postar no Mastodon ao marcar como lido/assistido (com capa, em segundo plano)"
+        )
+        self.mastodon_autopost_chk.setChecked(
+            bool(self.db.finder.get_setting("mastodon_auto_post", False))
+        )
+        self.mastodon_autopost_chk.toggled.connect(self._on_mastodon_autopost_toggled)
+        self.mastodon_creds_lbl = QLabel(
+            "Credenciais: OK" if has_mastodon_credentials() else "Credenciais: ausentes no ambiente"
+        )
+        self.mastodon_creds_lbl.setObjectName("pageSubtitle")
+        self.btn_mastodon_test = QPushButton("Testar post")
+        self.btn_mastodon_test.clicked.connect(self._on_mastodon_test_post)
+        self.btn_mastodon_log = QPushButton("Ver log")
+        self.btn_mastodon_log.clicked.connect(self._on_mastodon_view_log)
+        m_row.addWidget(self.mastodon_autopost_chk)
+        m_row.addWidget(self.mastodon_creds_lbl)
+        m_row.addStretch()
+        m_row.addWidget(self.btn_mastodon_test)
+        m_row.addWidget(self.btn_mastodon_log)
+        layout.addLayout(m_row)
+
+        self.mastodon_last_status_lbl = QLabel("")
+        self.mastodon_last_status_lbl.setObjectName("pageSubtitle")
+        layout.addWidget(self.mastodon_last_status_lbl)
 
         grid = QGridLayout()
         grid.addWidget(self._make_card("pool_total", "Pool Telegram (Total)"), 0, 0)
@@ -292,7 +379,48 @@ class DashboardTab(QWidget):
             msg += f" Avisos: {'; '.join(warns)}"
         self.status_lbl.setText(msg)
 
+    def _on_mastodon_autopost_toggled(self, checked: bool) -> None:
+        self.db.finder.set_setting("mastodon_auto_post", bool(checked))
+        self.mastodon_creds_lbl.setText(
+            "Credenciais: OK" if has_mastodon_credentials() else "Credenciais: ausentes no ambiente"
+        )
+        state_txt = "ativada" if checked else "desativada"
+        self.status_lbl.setText(f"Postagem automática no Mastodon {state_txt}.")
+
+    def _on_mastodon_test_post(self) -> None:
+        if self._mastodon_test_worker is not None:
+            return
+        self.btn_mastodon_test.setEnabled(False)
+        self.status_lbl.setText("Enviando post de teste no Mastodon em segundo plano...")
+        worker = _MastodonTestPostWorker(parent=self)
+        worker.done.connect(self._on_mastodon_test_post_done)
+        worker.finished.connect(worker.deleteLater)
+        self._mastodon_test_worker = worker
+        worker.start()
+
+    def _on_mastodon_test_post_done(self, res) -> None:
+        self._mastodon_test_worker = None
+        self.btn_mastodon_test.setEnabled(True)
+        msg = str(getattr(res, "message", "Concluído."))
+        ts = time.strftime("%d/%m %H:%M:%S")
+        prefix = "✅" if getattr(res, "ok", False) else "⚠️"
+        formatted = f"{prefix} {ts} — {msg}"
+        self.db.finder.set_setting("mastodon_last_status", formatted)
+        self.mastodon_last_status_lbl.setText(f"Último post no Mastodon: {formatted}")
+        self.status_lbl.setText(msg)
+
+    def _on_mastodon_view_log(self) -> None:
+        log_path = Path("logs") / "media_management.log"
+        dlg = _MastodonLogDialog(log_path, parent=self)
+        dlg.exec()
+
     def refresh(self) -> None:
+        last_m = str(self.db.finder.get_setting("mastodon_last_status", "") or "").strip()
+        self.mastodon_last_status_lbl.setText(
+            f"Último post no Mastodon: {last_m}"
+            if last_m
+            else "Último post no Mastodon: nenhum envio registrado."
+        )
         summary = get_collection_summary(self.db)
         for key, lbl in self._cards.items():
             lbl.setText(str(summary.get(key, 0)))
