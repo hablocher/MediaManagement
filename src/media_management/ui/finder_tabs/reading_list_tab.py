@@ -32,7 +32,6 @@ from media_management.database import UnifiedDatabase
 from media_management.finder.file_picker import open_folder
 from media_management.finder.mark_consumed import mark_item_consumed, unmark_item_consumed
 from media_management.finder.sequential_selector import extract_number_from_filename
-from media_management.integrations.pipeline import index_file_in_finder
 from media_management.plugins.base import detect_media_type
 
 from .helpers import open_path_default
@@ -61,40 +60,86 @@ def _is_marked_read_by_prefix(filename: str) -> bool:
     return filename.startswith(_READ_PREFIXES)
 
 
-def _scan_and_sync_folder(db: UnifiedDatabase, folder_path: str) -> Tuple[List[Tuple[Path, bool]], int, bool]:
-    """Lê a pasta, ordena numericamente e sincroniza L_/W_ no banco unificado."""
+def _load_cached_entries(db: UnifiedDatabase, folder_path: str) -> List[Tuple[Path, bool]]:
+    """Carrega instantaneamente a lista já indexada no SQLite local (sem tocar no disco)."""
     root = Path(folder_path)
+    root_str = str(root)
+    read_set = set(db.finder.get_read_files(root_str))
+    prefix_like = root_str.rstrip("\\/") + os.sep + "%"
+    try:
+        rows = db.finder._conn.execute(
+            "SELECT path, name, is_read FROM media_items WHERE path LIKE ?",
+            (prefix_like,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+
+    entries: List[Tuple[Path, bool]] = []
+    root_low = os.path.normcase(root_str)
+    for row in rows:
+        p = Path(str(row["path"]))
+        if os.path.normcase(str(p.parent)) != root_low:
+            continue
+        if p.suffix.lower() not in _SUPPORTED_EXTS:
+            continue
+        is_read = bool(row["is_read"]) or _is_marked_read_by_prefix(p.name) or (p.name in read_set)
+        entries.append((p, is_read))
+    entries.sort(key=lambda item: _sort_key_for_file(item[0]))
+    return entries
+
+
+def _scan_and_sync_folder(db: UnifiedDatabase, folder_path: str) -> Tuple[List[Tuple[Path, bool]], int, bool]:
+    """Lê a pasta com os.scandir() e sincroniza tudo em UMA única transação SQLite."""
+    root = Path(folder_path)
+    root_str = str(root)
     if not root.is_dir():
         return [], 0, False
 
-    files = [
-        p for p in root.iterdir() if p.is_file() and p.suffix.lower() in _SUPPORTED_EXTS
-    ]
-    files.sort(key=_sort_key_for_file)
+    raw_items: List[Tuple[Path, int, float]] = []
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    ext = os.path.splitext(entry.name)[1].lower()
+                    if ext not in _SUPPORTED_EXTS:
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    raw_items.append((Path(entry.path), int(st.st_size), float(st.st_mtime)))
+                except OSError:
+                    continue
+    except OSError:
+        return [], 0, False
 
-    synced = 0
-    entries: List[Tuple[Path, bool]] = []
-    read_set = set(db.finder.get_read_files(str(root)))
+    raw_items.sort(key=lambda item: _sort_key_for_file(item[0]))
+
+    read_set = set(db.finder.get_read_files(root_str))
     now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        folder_mtime = float(root.stat().st_mtime)
+    except OSError:
+        folder_mtime = 0.0
+
+    entries: List[Tuple[Path, bool]] = []
     media_batch = []
-    for f in files:
-        index_file_in_finder(db, f)
-        try:
-            st = f.stat()
-            fsize = int(st.st_size)
-            fmtime = float(st.st_mtime)
-        except OSError:
-            fsize, fmtime = 0, 0.0
+    read_batch = []
+    cached_batch = []
+    fts_batch = []
+    synced = 0
+
+    for f, fsize, fmtime in raw_items:
+        fstr = str(f)
         has_pfx = _is_marked_read_by_prefix(f.name)
         if has_pfx and f.name not in read_set:
-            db.finder.mark_file_read(str(root), f.name)
+            read_batch.append((root_str, f.name, now_iso))
             read_set.add(f.name)
             synced += 1
         is_read = has_pfx or (f.name in read_set)
         entries.append((f, is_read))
         media_batch.append(
             (
-                str(f),
+                fstr,
                 f.name,
                 detect_media_type(f),
                 f.suffix.lower(),
@@ -106,9 +151,69 @@ def _scan_and_sync_folder(db: UnifiedDatabase, folder_path: str) -> Tuple[List[T
                 now_iso,
             )
         )
+        cached_batch.append((root_str, fstr, f.name, fsize, fmtime))
+        fts_batch.append((fstr, f.name, root_str))
 
-    if media_batch:
-        with db.finder.transaction() as conn:
+    has_fts5 = bool(getattr(db.finder, "_has_fts5", False))
+    with db.finder.transaction() as conn:
+        try:
+            conn.execute(
+                """
+                INSERT INTO cached_folders (folder_path, config_hash, folder_mtime, updated_at)
+                VALUES (?, 'incremental', ?, ?)
+                ON CONFLICT(folder_path) DO UPDATE SET
+                    folder_mtime = excluded.folder_mtime,
+                    updated_at = excluded.updated_at
+                """,
+                (root_str, folder_mtime, now_iso),
+            )
+        except sqlite3.Error:
+            pass
+
+        if read_batch:
+            try:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO read_files (folder, filename, read_at) VALUES (?, ?, ?)",
+                    read_batch,
+                )
+            except sqlite3.Error:
+                pass
+
+        if cached_batch:
+            try:
+                existing_rows = conn.execute(
+                    "SELECT id, path FROM cached_files WHERE folder_path = ?",
+                    (root_str,),
+                ).fetchall()
+                existing_map = {str(r["path"]): int(r["id"]) for r in existing_rows}
+                to_insert = []
+                to_update = []
+                for fld, fstr, fname, fsize, fmtime in cached_batch:
+                    eid = existing_map.get(fstr)
+                    if eid is not None:
+                        to_update.append((fname, fsize, fmtime, eid))
+                    else:
+                        to_insert.append((fld, fstr, fname, fsize, fmtime))
+                if to_update:
+                    conn.executemany(
+                        "UPDATE cached_files SET name = ?, size = ?, mtime = ? WHERE id = ?",
+                        to_update,
+                    )
+                if to_insert:
+                    conn.executemany(
+                        "INSERT INTO cached_files (folder_path, path, name, size, mtime) VALUES (?, ?, ?, ?, ?)",
+                        to_insert,
+                    )
+                if has_fts5:
+                    conn.execute("DELETE FROM cached_files_fts WHERE folder_path = ?", (root_str,))
+                    conn.executemany(
+                        "INSERT INTO cached_files_fts (path, name, folder_path) VALUES (?, ?, ?)",
+                        fts_batch,
+                    )
+            except sqlite3.Error:
+                pass
+
+        if media_batch:
             try:
                 conn.executemany(
                     """
@@ -128,23 +233,25 @@ def _scan_and_sync_folder(db: UnifiedDatabase, folder_path: str) -> Tuple[List[T
                 )
             except sqlite3.Error:
                 pass
+
     return entries, synced, True
 
 
 class _SyncFolderWorker(QThread):
     """Sincroniza uma pasta em background para não travar a UI em drives de nuvem."""
 
-    done = pyqtSignal(str, list, int, bool)
+    done = pyqtSignal(int, str, list, int, bool)
 
-    def __init__(self, db_path: Path, folder_path: str, parent=None) -> None:
+    def __init__(self, gen: int, db_path: Path, folder_path: str, parent=None) -> None:
         super().__init__(parent)
+        self._gen = gen
         self._db_path = db_path
         self._folder_path = folder_path
 
     def run(self) -> None:
         with UnifiedDatabase(self._db_path) as db:
             entries, synced, ok = _scan_and_sync_folder(db, self._folder_path)
-        self.done.emit(self._folder_path, entries, synced, ok)
+        self.done.emit(self._gen, self._folder_path, entries, synced, ok)
 
 
 class ReadingListPanel(QWidget):
@@ -158,6 +265,7 @@ class ReadingListPanel(QWidget):
         self._folders: List[str] = []
         self._entries: List[Tuple[Path, bool]] = []  # (path, is_read)
         self._sync_worker: Optional[_SyncFolderWorker] = None
+        self._sync_gen: int = 0
         self._build_ui()
         self._load_folders()
 
@@ -182,7 +290,7 @@ class ReadingListPanel(QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.addWidget(QLabel("<b>Pastas em Andamento</b>"))
         self.folders_list = QListWidget()
-        self.folders_list.currentRowChanged.connect(lambda _r: self.refresh_current_folder())
+        self.folders_list.currentRowChanged.connect(lambda _r: self._refresh_current_folder_async())
         ll.addWidget(self.folders_list, stretch=1)
 
         fbtns = QHBoxLayout()
@@ -244,7 +352,10 @@ class ReadingListPanel(QWidget):
         btn_mark = QPushButton("Marcar como lido (L_/W_)")
         btn_mark.setObjectName("successButton")
         btn_mark.clicked.connect(self._mark_selected_read)
-        btn_unmark = QPushButton("Desmarcar (remover prefixo)")
+        btn_unmark = QPushButton("Desmarcar lido (voltar)")
+        btn_unmark.setToolTip(
+            "Remove o prefixo L_/W_, desmarca no banco e no YAC Library e retrocede a seleção para este item."
+        )
         btn_unmark.clicked.connect(self._unmark_selected)
         btn_missing = QPushButton("Buscar faltante no Telegram")
         btn_missing.clicked.connect(self._search_missing_in_telegram)
@@ -304,8 +415,19 @@ class ReadingListPanel(QWidget):
             self._folders.pop(row)
             self._save_folders()
             self.folders_list.takeItem(row)
-            self._entries.clear()
-            self._render_table()
+            if not self._folders:
+                self._entries.clear()
+                self.progress_bar.setRange(0, 1)
+                self.progress_bar.setValue(0)
+                self.progress_bar.setFormat("0 / 0 lidos (0%)")
+                self.status_lbl.setText("")
+                self._render_table()
+            else:
+                next_row = min(row, len(self._folders) - 1)
+                if self.folders_list.currentRow() != next_row:
+                    self.folders_list.setCurrentRow(next_row)
+                elif self._sync_worker is None:
+                    self._refresh_current_folder_async()
 
     def _open_selected_folder(self) -> None:
         row = self.folders_list.currentRow()
@@ -343,19 +465,29 @@ class ReadingListPanel(QWidget):
         if not (0 <= row < len(self._folders)):
             return
         folder = self._folders[row]
-        if self._sync_worker is not None:
-            return
+        # Mostra imediatamente o que já está no SQLite local enquanto atualiza o disco
+        cached = _load_cached_entries(self.db, folder)
+        if cached:
+            self._apply_sync_result(folder, cached, 0, True)
+        self._sync_gen += 1
+        gen = self._sync_gen
         self.btn_sync.setEnabled(False)
-        self.status_lbl.setText("Sincronizando pasta em background...")
-        worker = _SyncFolderWorker(Path(self.db.db_path), folder, parent=self)
+        self.status_lbl.setText(
+            f"Exibindo {len(cached)} item(ns) do cache — sincronizando com disco..."
+            if cached
+            else "Sincronizando pasta em background..."
+        )
+        worker = _SyncFolderWorker(gen, Path(self.db.db_path), folder, parent=self)
         worker.done.connect(self._on_async_sync_done)
         worker.finished.connect(worker.deleteLater)
         self._sync_worker = worker
         worker.start()
 
     def _on_async_sync_done(
-        self, folder_path: str, entries: list, synced: int, ok: bool
+        self, gen: int, folder_path: str, entries: list, synced: int, ok: bool
     ) -> None:
+        if gen != self._sync_gen:
+            return
         self._sync_worker = None
         self.btn_sync.setEnabled(True)
         self._apply_sync_result(folder_path, entries, synced, ok)
@@ -480,8 +612,34 @@ class ReadingListPanel(QWidget):
         p = self._selected_path()
         if p is None:
             return
+        reply = QMessageBox.question(
+            self,
+            "Confirmar desmarcação",
+            f"Desmarcar '{p.name}' como lido e voltar para não lido?\n\n"
+            "O prefixo L_/W_ será removido e o status será atualizado no banco e no YAC Library.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         res = unmark_item_consumed(self.db, str(p))
         self.refresh_current_folder()
+        # Retrocede seleção automaticamente para o item desmarcado (ou o último lido anterior)
+        target_str = str(res.final_path).lower()
+        selected = False
+        for r in range(self.table.rowCount()):
+            cell = self.table.item(r, 0)
+            val = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
+            if val and str(val).lower() == target_str:
+                self.table.selectRow(r)
+                selected = True
+                break
+        if not selected:
+            for r in range(self.table.rowCount()):
+                cell = self.table.item(r, 2)
+                if cell is not None and "Próximo" in cell.text():
+                    self.table.selectRow(r)
+                    break
         if res.warnings:
             self.status_lbl.setText(res.warnings[0])
         elif res.messages:
