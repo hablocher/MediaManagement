@@ -145,6 +145,15 @@ class SettingsTab(QWidget):
         )
         sched_form.addRow("", self.check_on_startup_check)
 
+        self.mark_read_after_download_check = QCheckBox(
+            "Marcar canais como lidos no Telegram após download"
+        )
+        self.mark_read_after_download_check.setToolTip(
+            "Envia uma única confirmação oficial (send_read_acknowledge) por canal ao "
+            "final do lote, marcando os posts como lidos até o maior ID baixado."
+        )
+        sched_form.addRow("", self.mark_read_after_download_check)
+
         self.search_history_limit_spin = QSpinBox()
         self.search_history_limit_spin.setRange(1, 200)
         sched_form.addRow("Últimas buscas salvas (dropdown):", self.search_history_limit_spin)
@@ -225,6 +234,7 @@ class SettingsTab(QWidget):
         )
         self.minimize_to_tray_check.setChecked(config.minimize_to_tray)
         self.check_on_startup_check.setChecked(config.check_on_startup)
+        self.mark_read_after_download_check.setChecked(config.mark_read_after_download)
         self.search_history_limit_spin.setValue(max(1, config.search_history_limit))
         self.calibredb_edit.setText(config.calibredb_path)
         self.ebook_meta_edit.setText(config.ebook_meta_path)
@@ -250,6 +260,7 @@ class SettingsTab(QWidget):
             auto_check_interval_minutes=self.auto_check_interval_spin.value(),
             minimize_to_tray=self.minimize_to_tray_check.isChecked(),
             check_on_startup=self.check_on_startup_check.isChecked(),
+            mark_read_after_download=self.mark_read_after_download_check.isChecked(),
             search_history_limit=self.search_history_limit_spin.value(),
             calibredb_path=self.calibredb_edit.text().strip() or "calibredb",
             ebook_meta_path=self.ebook_meta_edit.text().strip() or "ebook-meta",

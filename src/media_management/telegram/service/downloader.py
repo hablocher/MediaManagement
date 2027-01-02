@@ -595,6 +595,7 @@ class DownloaderMixin:
                 queue.append(
                     {
                         "ch": ch,
+                        "entity": entity,
                         "cfg": eff_cfg,
                         "state": ch_state,
                         "calibre": ch_calibre,
@@ -603,8 +604,11 @@ class DownloaderMixin:
                     }
                 )
 
+            max_read_by_channel: dict[int, tuple[object, str, int]] = {}
+
             async def _execute_one_download(
                 ch_obj: ChannelConfig,
+                entity_obj,
                 eff_cfg_obj: AppConfig,
                 ch_state_obj: StateRepository,
                 ch_calibre_obj: CalibreService,
@@ -657,6 +661,13 @@ class DownloaderMixin:
                     summary.downloaded += 1
                     ch_stats[ch_obj.channel_id]["dl"] += 1
                     summary.last_downloaded_id = msg_obj.id
+                    prev_rec = max_read_by_channel.get(ch_obj.channel_id)
+                    if prev_rec is None or int(msg_obj.id) > prev_rec[2]:
+                        max_read_by_channel[ch_obj.channel_id] = (
+                            entity_obj,
+                            ch_obj.name,
+                            int(msg_obj.id),
+                        )
                     ch_state_obj.advance_next_message_id(msg_obj.id + 1)
                     _push_status(ch_obj, "Na fila")
                     actual_size = file_sz or (
@@ -840,6 +851,7 @@ class DownloaderMixin:
                     task = asyncio.create_task(
                         _execute_one_download(
                             ch,
+                            slot["entity"],
                             eff_cfg,
                             ch_state,
                             ch_calibre,
@@ -880,6 +892,24 @@ class DownloaderMixin:
                     await calibre_task
                 except asyncio.CancelledError:
                     pass
+
+            # Marca canais como lidos no Telegram (1 RPC oficial por canal) se habilitado
+            if (
+                not summary.cancelled
+                and max_read_by_channel
+                and getattr(self.config, "mark_read_after_download", False)
+                and hasattr(client, "send_read_acknowledge")
+            ):
+                for _cid, (ent_obj, ch_name, max_mid) in max_read_by_channel.items():
+                    try:
+                        await client.send_read_acknowledge(ent_obj, max_id=max_mid)
+                        self._emit(
+                            f"[{ch_name}] Marcado como lido no Telegram até o ID {max_mid}."
+                        )
+                    except Exception as exc:
+                        self._emit(
+                            f"[{ch_name}] [AVISO] Não foi possível marcar como lido no Telegram: {exc}"
+                        )
 
             self._emit(
                 f"\n[AGENDADOR] Finalizado! Vistas: {summary.total_seen} | "

@@ -80,6 +80,7 @@ class AppConfig:
     auto_check_interval_minutes: int = 30
     minimize_to_tray: bool = True
     check_on_startup: bool = False
+    mark_read_after_download: bool = False
     search_history_limit: int = 30
 
     # Calibre
@@ -320,6 +321,9 @@ class ConfigRepository:
             check_on_startup=parser.getboolean(
                 "scheduler", "check_on_startup", fallback=False
             ),
+            mark_read_after_download=parser.getboolean(
+                "scheduler", "mark_read_after_download", fallback=False
+            ),
             search_history_limit=parser.getint("search", "history_limit", fallback=30),
             calibre_library_path=parser.get("calibre", "library_path", fallback="").strip(),
             calibredb_path=parser.get("calibre", "calibredb_path", fallback="calibredb").strip(),
@@ -346,6 +350,7 @@ class ConfigRepository:
                         "auto_check_interval_minutes",
                         "minimize_to_tray",
                         "check_on_startup",
+                        "mark_read_after_download",
                         "search_history_limit",
                         "calibredb_path",
                         "ebook_meta_path",
@@ -394,6 +399,7 @@ class ConfigRepository:
                         "tg_scheduler_auto_check_interval_minutes": max(1, config.auto_check_interval_minutes),
                         "tg_scheduler_minimize_to_tray": bool(config.minimize_to_tray),
                         "tg_scheduler_check_on_startup": bool(config.check_on_startup),
+                        "tg_scheduler_mark_read_after_download": bool(config.mark_read_after_download),
                         "tg_search_history_limit": max(1, config.search_history_limit),
                         "calibre_calibredb_path": config.calibredb_path.strip() or "calibredb",
                         "calibre_ebook_meta_path": config.ebook_meta_path.strip() or "ebook-meta",
@@ -414,6 +420,7 @@ class ConfigRepository:
                 ),
                 "minimize_to_tray": "true" if config.minimize_to_tray else "false",
                 "check_on_startup": "true" if config.check_on_startup else "false",
+                "mark_read_after_download": "true" if config.mark_read_after_download else "false",
             }
             parser["search"] = {
                 "history_limit": str(max(1, config.search_history_limit)),

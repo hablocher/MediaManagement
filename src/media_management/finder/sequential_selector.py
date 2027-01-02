@@ -112,6 +112,8 @@ def extract_number_from_filename(filename: str) -> Optional[Tuple[float, str]]:
         (r'(?:part(?:e)?)[.\s-]*(\d+)', 'part'),
         # Episódio/Episode/Ep seguido de número
         (r'(?:ep(?:isode)?|episodio)[.\s-]*(\d+)', 'episode'),
+        # Padrão "v1 081", "v2 01 (2026)", "v3 07" (ignora o número do volume e captura a edição)
+        (r'\bv\d+[\s._-]+#?(\d+(?:\.\d+)?)\b', 'volume_issue'),
         # Números no final do nome sem separador: file001, file01
         (r'[a-zA-Z](\d+)$', 'decimal'),
     ]
@@ -136,8 +138,14 @@ def extract_number_from_filename(filename: str) -> Optional[Tuple[float, str]]:
         if decimal:
             return (decimal, 'roman')
     
-    # Tenta encontrar qualquer número no nome
-    numbers = re.findall(r'\d+', name_without_ext)
+    # Remove anos entre parênteses (ex.: (2026), (1999)) e tags entre colchetes para evitar falso positivo no fallback
+    cleaned_for_fallback = re.sub(r'\(\s*(?:19|20)\d{2}[^)]*\)', ' ', name_without_ext)
+    cleaned_for_fallback = re.sub(r'\[[^\]]*\]', ' ', cleaned_for_fallback)
+
+    # Tenta encontrar qualquer número no nome (ignorando anos/tags)
+    numbers = re.findall(r'\d+', cleaned_for_fallback)
+    if not numbers:
+        numbers = re.findall(r'\d+', name_without_ext)
     if numbers:
         # Usa o ÚLTIMO número encontrado (geralmente é o número da sequência)
         # Exemplo: "Marvel Team-Up v1 081" -> ['1', '081'] -> usa '081'
@@ -339,8 +347,8 @@ def analyze_folder_sequence(folder_path: Path, exclude_prefix: str = "_L_", keyw
             # Filtra apenas arquivos do tipo dominante
             sequence_files = [f for f in collection_files if f['type'] == dominant_type]
             
-            # Ordena por número
-            sequence_files.sort(key=lambda x: x['number'])
+            # Ordena por número (e nome como desempate determinístico)
+            sequence_files.sort(key=lambda x: (x['number'], x['filename'].lower()))
             
             # Adiciona a sequência válida
             if len(sequence_files) >= 2:

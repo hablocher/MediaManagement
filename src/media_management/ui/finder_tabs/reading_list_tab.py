@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -254,6 +255,34 @@ class _SyncFolderWorker(QThread):
         self.done.emit(self._gen, self._folder_path, entries, synced, ok)
 
 
+class _MarkItemWorker(QThread):
+    """Executa renomeio L_/W_, SQLite e YAC Library fora da UI thread."""
+
+    done = pyqtSignal(int, bool, object)  # (entry_idx, mark_as_read, MarkConsumedResult)
+
+    def __init__(
+        self,
+        db_path: Path,
+        entry_idx: int,
+        file_path: str,
+        mark_as_read: bool,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._db_path = db_path
+        self._entry_idx = entry_idx
+        self._file_path = file_path
+        self._mark_as_read = mark_as_read
+
+    def run(self) -> None:
+        with UnifiedDatabase(self._db_path) as db:
+            if self._mark_as_read:
+                res = mark_item_consumed(db, self._file_path)
+            else:
+                res = unmark_item_consumed(db, self._file_path)
+        self.done.emit(self._entry_idx, self._mark_as_read, res)
+
+
 class ReadingListPanel(QWidget):
     """Permite fixar pastas de séries/sagas, sincronizar L_/W_ no DB e acompanhar progresso."""
 
@@ -266,6 +295,7 @@ class ReadingListPanel(QWidget):
         self._entries: List[Tuple[Path, bool]] = []  # (path, is_read)
         self._sync_worker: Optional[_SyncFolderWorker] = None
         self._sync_gen: int = 0
+        self._mark_worker: Optional[_MarkItemWorker] = None
         self._build_ui()
         self._load_folders()
 
@@ -325,6 +355,10 @@ class ReadingListPanel(QWidget):
         top_bar.addWidget(self.progress_bar, stretch=1)
 
         btn_sync = QPushButton("Sincronizar")
+        btn_sync.setToolTip(
+            "Reescaneia a pasta no disco em segundo plano, detecta novos arquivos ou "
+            "renomeios externos (L_/W_) e atualiza o cache e o banco de dados."
+        )
         btn_sync.clicked.connect(self._refresh_current_folder_async)
         self.btn_sync = btn_sync
         top_bar.addWidget(btn_sync)
@@ -349,20 +383,23 @@ class ReadingListPanel(QWidget):
         btn_next.clicked.connect(self._open_next_unread)
         btn_open = QPushButton("Abrir selecionado")
         btn_open.clicked.connect(self._open_selected_file)
-        btn_mark = QPushButton("Marcar como lido (L_/W_)")
-        btn_mark.setObjectName("successButton")
-        btn_mark.clicked.connect(self._mark_selected_read)
-        btn_unmark = QPushButton("Desmarcar lido (voltar)")
-        btn_unmark.setToolTip(
-            "Remove o prefixo L_/W_, desmarca no banco e no YAC Library e retrocede a seleção para este item."
+        self.btn_mark = QPushButton("Marcar próximo como lido (L_/W_)")
+        self.btn_mark.setObjectName("successButton")
+        self.btn_mark.setToolTip(
+            "Avança o ponteiro marcando sempre o próximo item não lido (sem precisar selecionar na lista)."
         )
-        btn_unmark.clicked.connect(self._unmark_selected)
+        self.btn_mark.clicked.connect(self._mark_selected_read)
+        self.btn_unmark = QPushButton("Desmarcar último lido (voltar)")
+        self.btn_unmark.setToolTip(
+            "Retrocede o ponteiro desmarcando sempre o último item lido (com confirmação)."
+        )
+        self.btn_unmark.clicked.connect(self._unmark_selected)
         btn_missing = QPushButton("Buscar faltante no Telegram")
         btn_missing.clicked.connect(self._search_missing_in_telegram)
         abtns.addWidget(btn_next)
         abtns.addWidget(btn_open)
-        abtns.addWidget(btn_mark)
-        abtns.addWidget(btn_unmark)
+        abtns.addWidget(self.btn_mark)
+        abtns.addWidget(self.btn_unmark)
         abtns.addWidget(btn_missing)
         abtns.addStretch()
         rl.addLayout(abtns)
@@ -376,12 +413,18 @@ class ReadingListPanel(QWidget):
         splitter.setStretchFactor(1, 3)
         layout.addWidget(splitter, stretch=1)
 
+    def _append_folder_item(self, folder: str) -> None:
+        item = QListWidgetItem(Path(folder).name or folder)
+        item.setToolTip(folder)
+        item.setData(Qt.ItemDataRole.UserRole, folder)
+        self.folders_list.addItem(item)
+
     def _load_folders(self) -> None:
         raw = self.db.finder.get_setting("pinned_reading_folders", [])
         self._folders = [str(f).strip() for f in (raw if isinstance(raw, list) else []) if str(f).strip()]
         self.folders_list.clear()
         for f in self._folders:
-            self.folders_list.addItem(f)
+            self._append_folder_item(f)
         if self._folders:
             self.folders_list.setCurrentRow(0)
 
@@ -400,7 +443,7 @@ class ReadingListPanel(QWidget):
                 return False
         self._folders.append(norm)
         self._save_folders()
-        self.folders_list.addItem(norm)
+        self._append_folder_item(norm)
         self.folders_list.setCurrentRow(len(self._folders) - 1)
         return True
 
@@ -443,12 +486,10 @@ class ReadingListPanel(QWidget):
             self._render_table()
             return
         self._render_table()
+        self._update_progress_and_buttons()
+        self._select_next_pointer_row()
         total = len(self._entries)
         read_cnt = sum(1 for _, r in self._entries if r)
-        pct = int((read_cnt / total) * 100) if total else 0
-        self.progress_bar.setRange(0, max(1, total))
-        self.progress_bar.setValue(read_cnt)
-        self.progress_bar.setFormat(f"{read_cnt} / {total} lidos ({pct}%)")
         self.status_lbl.setText(
             f"Pasta sincronizada: {total} arquivo(s), {read_cnt} lido(s)"
             + (f" ({synced} atualizado(s) no banco)." if synced else ".")
@@ -576,22 +617,76 @@ class ReadingListPanel(QWidget):
                 return
         QMessageBox.information(self, "Em Andamento", "Todos os itens desta pasta já estão marcados como lidos!")
 
-    def _mark_selected_read(self) -> None:
-        p = self._selected_path()
-        if p is None:
-            return
-        res = mark_item_consumed(self.db, str(p))
-        self.refresh_current_folder()
-        # Avança seleção automaticamente para o próximo não lido visível
+    def _next_unread_entry(self) -> Optional[Tuple[int, Path]]:
+        for idx, (fpath, is_read) in enumerate(self._entries):
+            if not is_read:
+                return (idx, fpath)
+        return None
+
+    def _last_read_entry(self) -> Optional[Tuple[int, Path]]:
+        for idx in range(len(self._entries) - 1, -1, -1):
+            fpath, is_read = self._entries[idx]
+            if is_read:
+                return (idx, fpath)
+        return None
+
+    def _update_progress_and_buttons(self) -> None:
+        total = len(self._entries)
+        read_cnt = sum(1 for _, r in self._entries if r)
+        pct = int((read_cnt / total) * 100) if total else 0
+        self.progress_bar.setRange(0, max(1, total))
+        self.progress_bar.setValue(read_cnt)
+        self.progress_bar.setFormat(f"{read_cnt} / {total} lidos ({pct}%)")
+        busy = self._mark_worker is not None
+        self.btn_mark.setEnabled((not busy) and (self._next_unread_entry() is not None))
+        self.btn_unmark.setEnabled((not busy) and (self._last_read_entry() is not None))
+
+    def _select_next_pointer_row(self) -> None:
         for r in range(self.table.rowCount()):
             cell = self.table.item(r, 2)
             if cell is not None and "Próximo" in cell.text():
                 self.table.selectRow(r)
-                break
+                self.table.scrollToItem(cell)
+                return
+
+    def _apply_mark_result(self, entry_idx: int, mark_as_read: bool, res) -> None:
+        if 0 <= entry_idx < len(self._entries):
+            self._entries[entry_idx] = (Path(res.final_path), mark_as_read)
+        self._render_table()
+        self._update_progress_and_buttons()
+        self._select_next_pointer_row()
         if res.warnings:
             self.status_lbl.setText(res.warnings[0])
         elif res.messages:
             self.status_lbl.setText(res.messages[0])
+
+    def _start_mark_worker(self, entry_idx: int, file_path: Path, mark_as_read: bool) -> None:
+        if self._mark_worker is not None:
+            return
+        self.btn_mark.setEnabled(False)
+        self.btn_unmark.setEnabled(False)
+        verb = "Marcando como lido" if mark_as_read else "Desmarcando"
+        self.status_lbl.setText(f"{verb}: {file_path.name}...")
+        worker = _MarkItemWorker(
+            Path(self.db.db_path), entry_idx, str(file_path), mark_as_read, parent=self
+        )
+        worker.done.connect(self._on_mark_worker_done)
+        worker.finished.connect(worker.deleteLater)
+        self._mark_worker = worker
+        worker.start()
+
+    def _on_mark_worker_done(self, entry_idx: int, mark_as_read: bool, res) -> None:
+        self._mark_worker = None
+        self._apply_mark_result(entry_idx, mark_as_read, res)
+
+    def _mark_selected_read(self) -> None:
+        target = self._next_unread_entry()
+        if target is None:
+            self._update_progress_and_buttons()
+            self.status_lbl.setText("Todos os itens desta pasta já estão marcados como lidos.")
+            return
+        idx, p = target
+        self._start_mark_worker(idx, p, mark_as_read=True)
 
     def _search_missing_in_telegram(self) -> None:
         row = self.folders_list.currentRow()
@@ -609,9 +704,12 @@ class ReadingListPanel(QWidget):
         self.search_in_telegram_requested.emit(query)
 
     def _unmark_selected(self) -> None:
-        p = self._selected_path()
-        if p is None:
+        target = self._last_read_entry()
+        if target is None:
+            self._update_progress_and_buttons()
+            self.status_lbl.setText("Nenhum item marcado como lido nesta pasta.")
             return
+        idx, p = target
         reply = QMessageBox.question(
             self,
             "Confirmar desmarcação",
@@ -622,28 +720,7 @@ class ReadingListPanel(QWidget):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        res = unmark_item_consumed(self.db, str(p))
-        self.refresh_current_folder()
-        # Retrocede seleção automaticamente para o item desmarcado (ou o último lido anterior)
-        target_str = str(res.final_path).lower()
-        selected = False
-        for r in range(self.table.rowCount()):
-            cell = self.table.item(r, 0)
-            val = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
-            if val and str(val).lower() == target_str:
-                self.table.selectRow(r)
-                selected = True
-                break
-        if not selected:
-            for r in range(self.table.rowCount()):
-                cell = self.table.item(r, 2)
-                if cell is not None and "Próximo" in cell.text():
-                    self.table.selectRow(r)
-                    break
-        if res.warnings:
-            self.status_lbl.setText(res.warnings[0])
-        elif res.messages:
-            self.status_lbl.setText(res.messages[0])
+        self._start_mark_worker(idx, p, mark_as_read=False)
 
 
 __all__ = ["ReadingListPanel"]

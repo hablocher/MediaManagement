@@ -16,6 +16,12 @@ def _wait_sync(panel: ReadingListPanel, app: QApplication) -> None:
         app.processEvents()
 
 
+def _wait_mark(panel: ReadingListPanel, app: QApplication) -> None:
+    if panel._mark_worker is not None:
+        panel._mark_worker.wait(5000)
+        app.processEvents()
+
+
 def test_reading_list_sync_numeric_sort_mark_and_unmark(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     assert app is not None
@@ -42,28 +48,43 @@ def test_reading_list_sync_numeric_sort_mark_and_unmark(tmp_path: Path) -> None:
         assert names == ["L_Vingadores #01.cbr", "Vingadores #02.cbr", "Vingadores #10.cbr"]
         assert panel.progress_bar.value() == 1
 
-        # Marca #02 como lido -> adiciona L_, atualiza DB e avança seleção para #10
-        panel.table.selectRow(1)
+        # Sem selecionar linha na tabela: ponteiro marca #02 (próximo não lido) -> #10
+        panel.table.clearSelection()
         panel._mark_selected_read()
+        _wait_mark(panel, app)
         assert (saga / "L_Vingadores #02.cbr").exists()
         assert not (saga / "Vingadores #02.cbr").exists()
         assert panel.progress_bar.value() == 2
         assert panel.table.currentRow() == 2
 
-        # Cancelar confirmação -> mantém #02 como lido
+        # Marca #10 (último não lido) -> botão Marcar desabilita
+        panel._mark_selected_read()
+        _wait_mark(panel, app)
+        assert (saga / "L_Vingadores #10.cbr").exists()
+        assert panel.progress_bar.value() == 3
+        assert panel.btn_mark.isEnabled() is False
+
+        # Cancelar confirmação -> mantém #10 como lido
         from unittest.mock import patch
         from PyQt6.QtWidgets import QMessageBox
 
-        panel.table.selectRow(1)
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
             panel._unmark_selected()
-        assert (saga / "L_Vingadores #02.cbr").exists()
-        assert panel.progress_bar.value() == 2
+        assert (saga / "L_Vingadores #10.cbr").exists()
+        assert panel.progress_bar.value() == 3
 
-        # Confirmar desmarcação -> remove L_, apaga do read_files e retrocede seleção para #02
-        panel.table.selectRow(1)
+        # Confirmar desmarcação sem selecionar linha: ponteiro volta de #10 -> #02
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             panel._unmark_selected()
+            _wait_mark(panel, app)
+        assert (saga / "Vingadores #10.cbr").exists()
+        assert panel.progress_bar.value() == 2
+        assert panel.btn_mark.isEnabled() is True
+        assert panel.table.currentRow() == 2
+
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            panel._unmark_selected()
+            _wait_mark(panel, app)
         assert (saga / "Vingadores #02.cbr").exists()
         assert panel.progress_bar.value() == 1
         assert panel.table.currentRow() == 1
